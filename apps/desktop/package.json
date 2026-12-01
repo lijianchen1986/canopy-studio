@@ -1,6 +1,6 @@
 {
   "name": "@canopy-studio/desktop",
-  "version": "0.1.1",
+  "version": "0.1.0",
   "description": "Canopy Studio desktop and local agent runtime",
   "author": "Canopy Studio",
   "private": true,
