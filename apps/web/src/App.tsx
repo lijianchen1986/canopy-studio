@@ -1638,28 +1638,12 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
               <div>
                 <dt>{t("diagnosticCodexPath")}</dt>
                 <dd>
-                  {query.data?.runtime.codexBin || t("codexAutoDetected")}
+                  {query.data?.runtime.codexPath || t("codexAutoDetected")}
                 </dd>
               </div>
               <div>
                 <dt>{t("dataDirectoryLabel")}</dt>
                 <dd>{query.data?.runtime.dataDirectory}</dd>
-              </div>
-              <div>
-                <dt>{t("webRootLabel")}</dt>
-                <dd>{query.data?.runtime.webRoot}</dd>
-              </div>
-              <div>
-                <dt>{t("publicUrlLabel")}</dt>
-                <dd>
-                  {query.data?.runtime.publicUrl || t("notConfigured")}
-                </dd>
-              </div>
-              <div>
-                <dt>{t("updateUrlLabel")}</dt>
-                <dd>
-                  {query.data?.runtime.updateUrl || t("notConfigured")}
-                </dd>
               </div>
               <div>
                 <dt>{t("configurationFile")}</dt>

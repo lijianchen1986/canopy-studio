@@ -405,6 +405,7 @@ export interface SettingsSnapshot {
     dataDirectory: string;
     webRoot: string;
     codexBin: string;
+    codexPath: string;
     codexYolo: boolean;
     publicUrl: string;
     updateUrl: string;

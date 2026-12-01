@@ -83,13 +83,6 @@ packages/
 ├── codex-client
 └── git-service
 
-infra/
-├── local/
-│   ├── caddy/
-│   └── frpc/
-└── cloud/
-    ├── frps/
-    └── systemd/
 ```
 
 依赖方向：
@@ -111,9 +104,6 @@ codex-client ──────→ codex-protocol
 git-service ───────→ contracts
 ```
 
-`infra/cloud` 只包含开源 `frps` 配置、systemd unit 和部署说明，不属于 pnpm
-workspace，也不存在云端业务包。
-
 第一阶段包结构调整已完成：
 
 - `@canopy-studio/config`：集中处理环境变量和路径。
@@ -121,7 +111,6 @@ workspace，也不存在云端业务包。
 - `@canopy-studio/auth`：配对码、设备令牌哈希和权限 scope 基础能力。
 - `@canopy-studio/remote-access`：frpc/Caddy 配置生成和日志脱敏。
 - `agentd`：拆分为 app、routes、services 和 ws。
-- `infra/local`、`infra/cloud`：本机和云端部署模板。
 
 仍需后续完成：
 

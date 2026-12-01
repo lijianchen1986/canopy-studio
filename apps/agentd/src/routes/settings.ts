@@ -10,6 +10,7 @@ import {
   updateEnvFile,
   type CanopyStudioConfig,
 } from "@canopy-studio/config";
+import { resolveCodexLaunch } from "@canopy-studio/codex-client";
 
 function isLoopback(request: FastifyRequest): boolean {
   const address = request.ip.replace(/^::ffff:/, "");
@@ -41,6 +42,7 @@ export function registerSettingsRoutes(
 
   const snapshot = (): SettingsSnapshot => {
     const values = readEnvFile(configFilePath);
+    const codexBin = values.CANOPY_STUDIO_CODEX_BIN ?? config.codexBin ?? "";
     return {
       configFilePath,
       managedByDesktop,
@@ -49,7 +51,8 @@ export function registerSettingsRoutes(
         port: Number(values.CANOPY_STUDIO_PORT ?? config.port),
         dataDirectory: values.CANOPY_STUDIO_DATA_DIR ?? config.dataDirectory,
         webRoot: values.CANOPY_STUDIO_WEB_ROOT ?? config.webRoot ?? "",
-        codexBin: values.CANOPY_STUDIO_CODEX_BIN ?? config.codexBin ?? "",
+        codexBin,
+        codexPath: resolveCodexLaunch(codexBin || undefined).executablePath,
         codexYolo:
           values.CANOPY_STUDIO_CODEX_YOLO === undefined
             ? config.codexYolo
@@ -57,7 +60,10 @@ export function registerSettingsRoutes(
                 values.CANOPY_STUDIO_CODEX_YOLO.toLowerCase(),
               ),
         publicUrl: values.CANOPY_STUDIO_PUBLIC_URL ?? config.publicUrl ?? "",
-        updateUrl: values.CANOPY_STUDIO_UPDATE_URL ?? "",
+        updateUrl:
+          process.env.CANOPY_STUDIO_UPDATE_URL?.trim() ||
+          values.CANOPY_STUDIO_UPDATE_URL ||
+          config.updateUrl,
         logLevel: values.LOG_LEVEL ?? config.logLevel,
       },
       aliyun: {

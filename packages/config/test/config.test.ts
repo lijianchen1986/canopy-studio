@@ -11,6 +11,9 @@ describe("Canopy Studio configuration", () => {
     expect(config.port).toBe(4310);
     expect(config.dataDirectory).toContain("canopy-studio-test");
     expect(config.codexYolo).toBe(true);
+    expect(config.updateUrl).toBe(
+      "https://github.com/lijianchen1986/canopy-studio/releases/latest/download/",
+    );
   });
 
   it("validates ports and public URLs", () => {

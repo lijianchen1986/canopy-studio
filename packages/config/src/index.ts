@@ -3,6 +3,9 @@ import path from "node:path";
 
 export { readEnvFile, updateEnvFile } from "./env-file";
 
+export const DEFAULT_UPDATE_URL =
+  "https://github.com/lijianchen1986/canopy-studio/releases/latest/download/";
+
 export interface CanopyStudioConfig {
   host: string;
   port: number;
@@ -11,6 +14,7 @@ export interface CanopyStudioConfig {
   codexBin: string | null;
   codexYolo: boolean;
   publicUrl: string | null;
+  updateUrl: string;
   logLevel: string;
   aliyunSpeech: {
     appKey: string | null;
@@ -66,6 +70,8 @@ export function loadConfig(
     codexBin: optionalPath(env.CANOPY_STUDIO_CODEX_BIN),
     codexYolo: parseBoolean(env.CANOPY_STUDIO_CODEX_YOLO, true),
     publicUrl,
+    updateUrl:
+      env.CANOPY_STUDIO_UPDATE_URL?.trim() || DEFAULT_UPDATE_URL,
     logLevel: env.LOG_LEVEL?.trim() || "info",
     aliyunSpeech: {
       appKey: env.CANOPY_STUDIO_ALIYUN_APP_KEY?.trim() || null,

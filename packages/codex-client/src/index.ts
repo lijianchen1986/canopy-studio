@@ -34,6 +34,7 @@ export interface CodexClientOptions {
 interface LaunchCommand {
   file: string;
   args: string[];
+  executablePath: string;
 }
 
 function findOnPath(command: string): string | null {
@@ -68,7 +69,16 @@ function commandForWrapper(
       "--listen",
       "stdio://",
     ],
+    executablePath: candidate,
   };
+}
+
+function resolveCommandPath(command: string): string {
+  if (path.isAbsolute(command)) return command;
+  if (command.includes("/") || command.includes("\\")) {
+    return path.resolve(command);
+  }
+  return findOnPath(command) ?? command;
 }
 
 export function resolveCodexLaunch(
@@ -87,6 +97,7 @@ export function resolveCodexLaunch(
           "--listen",
           "stdio://",
         ],
+        executablePath: configured,
       };
     }
     if (process.platform === "win32" && configured.endsWith(".cmd")) {
@@ -101,6 +112,7 @@ export function resolveCodexLaunch(
         "--listen",
         "stdio://",
       ],
+      executablePath: resolveCommandPath(configured),
     };
   }
 
@@ -112,14 +124,16 @@ export function resolveCodexLaunch(
     }
   }
 
+  const executablePath = findOnPath("codex") ?? "codex";
   return {
-    file: "codex",
+    file: executablePath,
     args: [
       ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
       "app-server",
       "--listen",
       "stdio://",
     ],
+    executablePath,
   };
 }
 

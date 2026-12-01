@@ -1,7 +1,6 @@
 "use strict";
 
 const fs = require("node:fs");
-const net = require("node:net");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const {
@@ -102,6 +101,10 @@ function readBakedUpdateUrl() {
   }
 }
 
+function effectiveUpdateUrl() {
+  return process.env.CANOPY_STUDIO_UPDATE_URL?.trim() || readBakedUpdateUrl();
+}
+
 function appendLog(level, message) {
   const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}\n`;
   try {
@@ -191,26 +194,6 @@ async function checkExternalTools() {
   if (result.response === 1) void shell.openPath(configDirectory);
 }
 
-async function findAvailablePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close();
-        reject(new Error("Unable to allocate a local Canopy Studio port."));
-        return;
-      }
-      const { port } = address;
-      server.close((error) => {
-        if (error) reject(error);
-        else resolve(port);
-      });
-    });
-  });
-}
-
 async function waitForHealth(url, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
@@ -240,7 +223,10 @@ async function startAgentd() {
   if (!fs.existsSync(entryPoint)) {
     throw new Error(`Bundled Canopy Studio agent is missing: ${entryPoint}`);
   }
-  const port = await findAvailablePort();
+  const port = Number(process.env.CANOPY_STUDIO_PORT?.trim() || 4310);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("CANOPY_STUDIO_PORT must be an integer between 1 and 65535.");
+  }
   const url = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [entryPoint], {
     cwd: process.resourcesPath,
@@ -253,6 +239,7 @@ async function startAgentd() {
       CANOPY_STUDIO_HOST: "127.0.0.1",
       CANOPY_STUDIO_MANAGED: "true",
       CANOPY_STUDIO_PORT: String(port),
+      CANOPY_STUDIO_UPDATE_URL: effectiveUpdateUrl() ?? "",
       CANOPY_STUDIO_WEB_ROOT: path.join(process.resourcesPath, "web"),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -456,8 +443,7 @@ function broadcastUpdateStatus(status) {
 function configureUpdateManager() {
   updateManager = new UpdateManager({
     currentVersion: app.getVersion(),
-    baseUrl:
-      process.env.CANOPY_STUDIO_UPDATE_URL?.trim() || readBakedUpdateUrl(),
+    baseUrl: effectiveUpdateUrl(),
     publicKeyPath: path.join(process.resourcesPath, "update-public-key.pub"),
     onStatus: broadcastUpdateStatus,
     onReady: (status) => void showUpdateReadyDialog(status),

@@ -44,4 +44,4 @@ nsis:
   deleteAppDataOnUninstall: false
 publish:
   provider: generic
-  url: https://updates.example.com/canopy-studio/stable/
+  url: https://github.com/lijianchen1986/canopy-studio/releases/latest/download/

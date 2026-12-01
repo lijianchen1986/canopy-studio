@@ -24,4 +24,3 @@ canopy-studio.env
 apps/desktop/out/
 apps/desktop/update-config.json
 apps/desktop/update-private-key.pem
-infra/local/runtime/
