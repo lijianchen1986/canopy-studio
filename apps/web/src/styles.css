@@ -1300,6 +1300,50 @@ button {
   flex: 1;
 }
 
+.voice-setup-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.voice-setup-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voice-setup-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: 140ms ease;
+}
+
+.voice-setup-link:hover {
+  color: var(--accent-bright);
+}
+
+.voice-setup-link-primary {
+  color: var(--accent);
+}
+
+@media (max-width: 680px) {
+  .voice-setup-callout {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
 .settings-toggle {
   display: flex;
   align-items: flex-start;
@@ -2529,6 +2573,8 @@ button {
   background: transparent;
   color: var(--muted);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
   transition: 140ms ease;
 }
 

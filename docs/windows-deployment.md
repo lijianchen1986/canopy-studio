@@ -29,7 +29,7 @@ Canopy Studio 不打包 `.env`、Codex 登录信息、数据库或日志。
 也可以在 Canopy Studio 左侧底部打开配置页，配置 Codex 安全选项、可选的 Codex
 路径和语音识别。监听地址、端口、更新地址和内部目录只作为折叠的诊断信息
 展示，不提供给普通用户修改。配置页只允许从本机访问，不会把已保存的
-AccessKey 明文返回浏览器。保存后点击“重启 Canopy Studio”使配置生效。
+API Key 明文返回浏览器。保存后点击“重启 Canopy Studio”使配置生效。
 
 ## 更新服务器
 

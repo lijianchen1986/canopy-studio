@@ -1,6 +1,6 @@
 {
   "name": "canopy-studio",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "description": "One view across every Git worktree.",
   "packageManager": "pnpm@11.0.8",

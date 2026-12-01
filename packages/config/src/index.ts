@@ -16,12 +16,10 @@ export interface CanopyStudioConfig {
   publicUrl: string | null;
   updateUrl: string;
   logLevel: string;
-  aliyunSpeech: {
-    appKey: string | null;
-    accessKeyId: string | null;
-    accessKeySecret: string | null;
-    region: string;
-    gatewayUrl: string;
+  doubaoSpeech: {
+    apiKey: string | null;
+    resourceId: string;
+    websocketUrl: string;
   };
 }
 
@@ -73,15 +71,14 @@ export function loadConfig(
     updateUrl:
       env.CANOPY_STUDIO_UPDATE_URL?.trim() || DEFAULT_UPDATE_URL,
     logLevel: env.LOG_LEVEL?.trim() || "info",
-    aliyunSpeech: {
-      appKey: env.CANOPY_STUDIO_ALIYUN_APP_KEY?.trim() || null,
-      accessKeyId: env.CANOPY_STUDIO_ALIYUN_ACCESS_KEY_ID?.trim() || null,
-      accessKeySecret:
-        env.CANOPY_STUDIO_ALIYUN_ACCESS_KEY_SECRET?.trim() || null,
-      region: env.CANOPY_STUDIO_ALIYUN_NLS_REGION?.trim() || "cn-shanghai",
-      gatewayUrl:
-        env.CANOPY_STUDIO_ALIYUN_NLS_GATEWAY?.trim() ||
-        `wss://nls-gateway-${env.CANOPY_STUDIO_ALIYUN_NLS_REGION?.trim() || "cn-shanghai"}.aliyuncs.com/ws/v1`,
+    doubaoSpeech: {
+      apiKey: env.CANOPY_STUDIO_DOUBAO_API_KEY?.trim() || null,
+      resourceId:
+        env.CANOPY_STUDIO_DOUBAO_RESOURCE_ID?.trim() ||
+        "volc.seedasr.sauc.duration",
+      websocketUrl:
+        env.CANOPY_STUDIO_DOUBAO_ASR_WS_URL?.trim() ||
+        "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream",
     },
   };
 }

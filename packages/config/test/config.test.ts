@@ -14,6 +14,12 @@ describe("Canopy Studio configuration", () => {
     expect(config.updateUrl).toBe(
       "https://github.com/lijianchen1986/canopy-studio/releases/latest/download/",
     );
+    expect(config.doubaoSpeech.resourceId).toBe(
+      "volc.seedasr.sauc.duration",
+    );
+    expect(config.doubaoSpeech.websocketUrl).toBe(
+      "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream",
+    );
   });
 
   it("validates ports and public URLs", () => {

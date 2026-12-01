@@ -61,7 +61,7 @@ import type {
 } from "@canopy-studio/contracts";
 import { api, websocketUrl } from "./api";
 import { useI18n, type Language } from "./i18n";
-import { AliyunRealtimeSpeech } from "./speech";
+import { DoubaoSpeechClient } from "./speech";
 import { useTheme, type Theme } from "./theme";
 
 const COMPOSER_MAX_HEIGHT = 240;
@@ -1331,25 +1331,17 @@ interface SettingsForm {
   codexBin: string;
   codexYolo: boolean;
   logLevel: string;
-  region: string;
-  gatewayUrl: string;
-  appKey: string;
-  accessKeyId: string;
-  accessKeySecret: string;
+  doubaoApiKey: string;
 }
 
-type SettingsSecretKey = "appKey" | "accessKeyId" | "accessKeySecret";
+type SettingsSecretKey = "doubaoApiKey";
 
 function settingsFormFromSnapshot(snapshot: SettingsSnapshot): SettingsForm {
   return {
     codexBin: snapshot.runtime.codexBin,
     codexYolo: snapshot.runtime.codexYolo,
     logLevel: snapshot.runtime.logLevel,
-    region: snapshot.aliyun.region,
-    gatewayUrl: snapshot.aliyun.gatewayUrl,
-    appKey: "",
-    accessKeyId: "",
-    accessKeySecret: "",
+    doubaoApiKey: "",
   };
 }
 
@@ -1372,7 +1364,7 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
       setClearedSecrets(new Set());
       setForm((current) =>
         current
-          ? { ...current, appKey: "", accessKeyId: "", accessKeySecret: "" }
+          ? { ...current, doubaoApiKey: "" }
           : current,
       );
       void query.refetch();
@@ -1413,24 +1405,16 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
     };
     mutation.mutate({
       runtime,
-      aliyun: {
-        region: form.region.trim(),
-        gatewayUrl: form.gatewayUrl.trim(),
-      },
       secrets: {
-        ...(form.appKey.trim() ? { appKey: form.appKey.trim() } : {}),
-        ...(form.accessKeyId.trim()
-          ? { accessKeyId: form.accessKeyId.trim() }
-          : {}),
-        ...(form.accessKeySecret.trim()
-          ? { accessKeySecret: form.accessKeySecret.trim() }
+        ...(form.doubaoApiKey.trim()
+          ? { doubaoApiKey: form.doubaoApiKey.trim() }
           : {}),
       },
       clearSecrets: [...clearedSecrets],
     });
   };
 
-  const secretConfigured = query.data?.aliyun.credentialsConfigured;
+  const secretConfigured = query.data?.doubao.configured;
 
   return (
     <section className="settings-page">
@@ -1531,91 +1515,83 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
               <Mic size={16} />
               <div>
                 <h2>{t("voiceSettings")}</h2>
-                <p>{t("secretKeepHint")}</p>
+                <p>{t("voiceSettingsHint")}</p>
               </div>
             </div>
-            <div className="settings-grid">
-              {(
-                [
-                  ["appKey", "appKeyLabel"],
-                  ["accessKeyId", "accessKeyIdLabel"],
-                  ["accessKeySecret", "accessKeySecretLabel"],
-                ] as const
-              ).map(([key, labelKey]) => {
-                const configured = Boolean(secretConfigured?.[key]);
-                return (
-                  <label
-                    className="settings-field settings-field-wide"
-                    key={key}
-                  >
-                    <span className="settings-secret-label">
-                      {t(labelKey)}
-                      <em>
-                        {configured
-                          ? t("configured")
-                          : t("notConfigured")}
-                      </em>
-                    </span>
-                    <div className="settings-secret-row">
-                      <input
-                        className="text-field"
-                        type="password"
-                        autoComplete="new-password"
-                        value={form[key]}
-                        onChange={(event) =>
-                          updateSecret(key, event.target.value)
-                        }
-                        placeholder={
-                          configured
-                            ? t("secretConfiguredPlaceholder")
-                            : t("secretEmptyPlaceholder")
-                        }
-                      />
-                      {configured && (
-                        <button
-                          type="button"
-                          className="secondary-button compact"
-                          onClick={() => {
-                            setSaved(false);
-                            setForm((current) =>
-                              current ? { ...current, [key]: "" } : current,
-                            );
-                            setClearedSecrets((current) => {
-                              const next = new Set(current);
-                              next.add(key);
-                              return next;
-                            });
-                          }}
-                        >
-                          {clearedSecrets.has(key)
-                            ? t("clearedOnSave")
-                            : t("clearSecret")}
-                        </button>
-                      )}
-                    </div>
-                  </label>
-                );
-              })}
-              <label className="settings-field">
-                <span>{t("regionLabel")}</span>
-                <input
-                  className="text-field"
-                  value={form.region}
-                  onChange={(event) =>
-                    updateField("region", event.target.value)
-                  }
-                />
-              </label>
+            <div className="settings-grid settings-grid-single">
               <label className="settings-field settings-field-wide">
-                <span>{t("gatewayLabel")}</span>
-                <input
-                  className="text-field"
-                  value={form.gatewayUrl}
-                  onChange={(event) =>
-                    updateField("gatewayUrl", event.target.value)
-                  }
-                />
+                <span className="settings-secret-label">
+                  {t("doubaoApiKeyLabel")}
+                  <em>
+                    {secretConfigured
+                      ? t("configured")
+                      : t("notConfigured")}
+                  </em>
+                </span>
+                <div className="settings-secret-row">
+                  <input
+                    className="text-field"
+                    type="password"
+                    autoComplete="new-password"
+                    value={form.doubaoApiKey}
+                    onChange={(event) =>
+                      updateSecret("doubaoApiKey", event.target.value)
+                    }
+                    placeholder={
+                      secretConfigured
+                        ? t("secretConfiguredPlaceholder")
+                        : t("secretEmptyPlaceholder")
+                    }
+                  />
+                  {secretConfigured && (
+                    <button
+                      type="button"
+                      className="secondary-button compact"
+                      onClick={() => {
+                        setSaved(false);
+                        setForm((current) =>
+                          current
+                            ? { ...current, doubaoApiKey: "" }
+                            : current,
+                        );
+                        setClearedSecrets((current) => {
+                          const next = new Set(current);
+                          next.add("doubaoApiKey");
+                          return next;
+                        });
+                      }}
+                    >
+                      {clearedSecrets.has("doubaoApiKey")
+                        ? t("clearedOnSave")
+                        : t("clearSecret")}
+                    </button>
+                  )}
+                </div>
+                <small className="settings-field-hint">
+                  {t("secretKeepHint")}
+                </small>
               </label>
+              <div className="voice-setup-callout">
+                <span>{t("doubaoSetupHint")}</span>
+                <div className="voice-setup-actions">
+                  <a
+                    className="voice-setup-link voice-setup-link-primary"
+                    href="https://console.volcengine.com/speech/new/setting/apikeys?projectName=default"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("doubaoConsoleLink")} ↗
+                  </a>
+                  <a
+                    className="voice-setup-link"
+                    href="https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-automatic-speech-recognition-websocket?lang=zh"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("doubaoDocsLink")} ↗
+                  </a>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -1988,9 +1964,12 @@ function ChatPanel({
   const [voiceStatus, setVoiceStatus] = useState<
     "idle" | "connecting" | "recording" | "stopping"
   >("idle");
-  const [voicePartial, setVoicePartial] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const speechRef = useRef<AliyunRealtimeSpeech | null>(null);
+  const speechRef = useRef<DoubaoSpeechClient | null>(null);
+  const voiceRecordingReadyRef = useRef(false);
+  const voiceStartCompletedRef = useRef(false);
+  const voiceStopRequestedRef = useRef(false);
+  const voiceFinalizingRef = useRef(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const gitChanges = useQuery({
     queryKey: [
@@ -2498,7 +2477,7 @@ function ChatPanel({
     }
     if (
       message.includes("not configured") ||
-      message.includes("Speech recognition is not configured")
+        message.includes("Speech recognition is not configured")
     ) {
       return t("voiceNotConfigured");
     }
@@ -2508,39 +2487,58 @@ function ChatPanel({
   const startVoiceInput = async () => {
     if (voiceStatus !== "idle") return;
     setVoiceError(null);
-    setVoicePartial("");
+    voiceRecordingReadyRef.current = false;
+    voiceStartCompletedRef.current = false;
+    voiceStopRequestedRef.current = false;
+    voiceFinalizingRef.current = false;
     if (!window.isSecureContext) {
       setVoiceError(t("voiceHttpsRequired"));
       return;
     }
     setVoiceStatus("connecting");
     try {
-      const credentials = await api.speechCredentials();
-      const speech = new AliyunRealtimeSpeech(credentials, {
-        onPartial: setVoicePartial,
-        onFinal: setVoicePartial,
+      const session = await api.speechStatus();
+      if (voiceStopRequestedRef.current) {
+        setVoiceStatus("idle");
+        return;
+      }
+      const speech = new DoubaoSpeechClient(session, {
+        onFinal: () => undefined,
+        onRecording: () => {
+          voiceRecordingReadyRef.current = true;
+          if (!voiceStopRequestedRef.current) {
+            setVoiceStatus("recording");
+          }
+        },
         onError: (error) => {
           speechRef.current?.cancel();
           speechRef.current = null;
-          setVoicePartial("");
+          voiceRecordingReadyRef.current = false;
           setVoiceStatus("idle");
           setVoiceError(voiceErrorMessage(error));
         },
       });
       speechRef.current = speech;
       await speech.start();
-      setVoiceStatus("recording");
+      voiceStartCompletedRef.current = true;
+      if (voiceStopRequestedRef.current) {
+        await finalizeVoiceInput(speech);
+      } else {
+        setVoiceStatus("recording");
+      }
     } catch (error) {
       speechRef.current?.cancel();
       speechRef.current = null;
+      voiceRecordingReadyRef.current = false;
+      voiceStartCompletedRef.current = false;
       setVoiceStatus("idle");
       setVoiceError(voiceErrorMessage(error));
     }
   };
 
-  const stopVoiceInput = async () => {
-    const speech = speechRef.current;
-    if (!speech || voiceStatus !== "recording") return;
+  const finalizeVoiceInput = async (speech: DoubaoSpeechClient) => {
+    if (voiceFinalizingRef.current) return;
+    voiceFinalizingRef.current = true;
     setVoiceStatus("stopping");
     try {
       const text = await speech.stop();
@@ -2549,8 +2547,33 @@ function ChatPanel({
     } catch (error) {
       setVoiceError(voiceErrorMessage(error));
     } finally {
-      speechRef.current = null;
-      setVoicePartial("");
+      if (speechRef.current === speech) speechRef.current = null;
+      voiceRecordingReadyRef.current = false;
+      voiceStartCompletedRef.current = false;
+      voiceFinalizingRef.current = false;
+      setVoiceStatus("idle");
+    }
+  };
+
+  const stopVoiceInput = async () => {
+    voiceStopRequestedRef.current = true;
+    const speech = speechRef.current;
+    if (
+      !speech ||
+      !voiceRecordingReadyRef.current ||
+      !voiceStartCompletedRef.current
+    ) {
+      return;
+    }
+    await finalizeVoiceInput(speech);
+  };
+
+  const cancelVoiceInput = () => {
+    voiceStopRequestedRef.current = true;
+    voiceStartCompletedRef.current = false;
+    speechRef.current?.cancel();
+    speechRef.current = null;
+    if (!voiceFinalizingRef.current) {
       setVoiceStatus("idle");
     }
   };
@@ -3138,7 +3161,6 @@ function ChatPanel({
                         ? t("voiceTranscribing")
                         : t("voiceError")}
                 </strong>
-                {voicePartial && <span>{voicePartial}</span>}
                 {voiceError && <span>{voiceError}</span>}
               </div>
               {voiceStatus === "recording" && (
@@ -3148,7 +3170,6 @@ function ChatPanel({
                   onClick={() => {
                     speechRef.current?.cancel();
                     speechRef.current = null;
-                    setVoicePartial("");
                     setVoiceStatus("idle");
                   }}
                 >
@@ -3186,6 +3207,7 @@ function ChatPanel({
               disabled={
                 voiceStatus === "connecting" || voiceStatus === "stopping"
               }
+              aria-pressed={voiceStatus === "recording"}
               title={
                 voiceStatus === "recording"
                   ? t("stopVoiceInput")

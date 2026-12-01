@@ -1,40 +1,15 @@
-import type { SpeechCredentials } from "@canopy-studio/contracts";
+import type { SpeechSession } from "@canopy-studio/contracts";
 
-interface AliyunSpeechEvent {
-  header?: {
-    name?: string;
-    status?: number;
-    status_message?: string;
-    status_text?: string;
-  };
-  payload?: {
-    index?: number;
-    result?: string;
-    session_id?: string;
-  };
+interface ServerSpeechEvent {
+  type?: "ready" | "final" | "error";
+  text?: string;
+  message?: string;
 }
 
 export interface SpeechCallbacks {
-  onPartial: (text: string) => void;
   onFinal: (text: string) => void;
+  onRecording?: () => void;
   onError?: (error: Error) => void;
-}
-
-function messageId() {
-  if (typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID().replace(/-/g, "");
-  }
-  const bytes = new Uint8Array(16);
-  if (typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  return Array.from(bytes, (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 function downsample(
@@ -67,7 +42,7 @@ function pcm16(input: Float32Array): ArrayBuffer {
   return output.buffer;
 }
 
-export class AliyunRealtimeSpeech {
+export class DoubaoSpeechClient {
   private socket: WebSocket | null = null;
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
@@ -75,23 +50,21 @@ export class AliyunRealtimeSpeech {
   private worklet: AudioWorkletNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private gain: GainNode | null = null;
-  private taskId = messageId();
   private started = false;
   private stopping = false;
   private completed = false;
   private cancelled = false;
+  private finalText = "";
   private pendingAudio: ArrayBuffer[] = [];
-  private sentenceResults = new Map<number, string>();
-  private partial = "";
-  private stopResolve: ((text: string) => void) | null = null;
-  private stopReject: ((error: Error) => void) | null = null;
-  private stopTimer: number | null = null;
   private startedResolve: (() => void) | null = null;
   private startedReject: ((error: Error) => void) | null = null;
   private startedTimer: number | null = null;
+  private stopResolve: ((text: string) => void) | null = null;
+  private stopReject: ((error: Error) => void) | null = null;
+  private stopTimer: number | null = null;
 
   constructor(
-    private readonly credentials: SpeechCredentials,
+    private readonly session: SpeechSession,
     private readonly callbacks: SpeechCallbacks,
   ) {}
 
@@ -112,31 +85,32 @@ export class AliyunRealtimeSpeech {
     });
     try {
       await this.setupAudio();
+      this.callbacks.onRecording?.();
       await this.connect();
       await this.waitForStarted();
     } catch (error) {
       this.stopAudio();
+      this.socket?.close();
+      this.socket = null;
       throw error;
     }
   }
 
   async stop(): Promise<string> {
-    if (this.completed) return this.finalText();
+    if (this.completed) return this.finalText;
     this.stopping = true;
     this.stopAudio();
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       this.completed = true;
-      return this.finalText();
+      return this.finalText;
     }
-    if (this.started) {
-      this.sendControl("StopTranscription");
-    }
+    this.socket.send(JSON.stringify({ type: "stop" }));
     return new Promise<string>((resolve, reject) => {
       this.stopResolve = resolve;
       this.stopReject = reject;
       this.stopTimer = window.setTimeout(() => {
-        this.finishStop(new Error("SPEECH_STOP_TIMEOUT"));
-      }, 10_000);
+        this.fail(new Error("SPEECH_STOP_TIMEOUT"));
+      }, 35_000);
     });
   }
 
@@ -145,26 +119,26 @@ export class AliyunRealtimeSpeech {
     this.stopping = true;
     this.completed = true;
     this.stopAudio();
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: "cancel" }));
+    }
     this.socket?.close();
     this.socket = null;
-    if (this.stopTimer !== null) window.clearTimeout(this.stopTimer);
-    this.stopTimer = null;
+    this.clearTimers();
   }
 
   private async connect(): Promise<void> {
-    const separator = this.credentials.websocketUrl.includes("?") ? "&" : "?";
-    const socket = new WebSocket(
-      `${this.credentials.websocketUrl}${separator}token=${encodeURIComponent(this.credentials.token)}`,
-    );
+    const url = new URL(this.session.websocketUrl, window.location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(
         () => reject(new Error("SPEECH_CONNECT_TIMEOUT")),
-        10_000,
+        15_000,
       );
       socket.onopen = () => {
         window.clearTimeout(timer);
-        this.sendControl("StartTranscription");
         resolve();
       };
       socket.onerror = () => {
@@ -172,13 +146,16 @@ export class AliyunRealtimeSpeech {
         reject(new Error("SPEECH_CONNECT_FAILED"));
       };
       socket.onmessage = (event) => {
-        if (typeof event.data === "string") {
-          this.handleServerEvent(JSON.parse(event.data) as AliyunSpeechEvent);
-        }
+        if (typeof event.data !== "string") return;
+        this.handleServerEvent(JSON.parse(event.data) as ServerSpeechEvent);
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (!this.completed && !this.cancelled) {
-          const error = new Error("SPEECH_CONNECTION_CLOSED");
+          const error = new Error(
+            event.reason
+              ? `SPEECH_CONNECTION_CLOSED: ${event.reason}`
+              : "SPEECH_CONNECTION_CLOSED",
+          );
           this.rejectStart(error);
           this.callbacks.onError?.(error);
           this.finishStop(error);
@@ -194,40 +171,12 @@ export class AliyunRealtimeSpeech {
       this.startedReject = reject;
       this.startedTimer = window.setTimeout(() => {
         this.rejectStart(new Error("SPEECH_START_TIMEOUT"));
-      }, 10_000);
+      }, 20_000);
     });
   }
 
-  private sendControl(
-    name: "StartTranscription" | "StopTranscription",
-  ): void {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
-    this.socket.send(
-      JSON.stringify({
-        header: {
-          appkey: this.credentials.appKey,
-          message_id: messageId(),
-          task_id: this.taskId,
-          namespace: "SpeechTranscriber",
-          name,
-        },
-        payload:
-          name === "StartTranscription"
-            ? {
-                format: "pcm",
-                sample_rate: this.credentials.sampleRate,
-                enable_intermediate_result: true,
-                enable_punctuation_prediction: true,
-                enable_inverse_text_normalization: true,
-              }
-            : {},
-      }),
-    );
-  }
-
-  private handleServerEvent(event: AliyunSpeechEvent): void {
-    const name = event.header?.name;
-    if (name === "TranscriptionStarted") {
+  private handleServerEvent(event: ServerSpeechEvent): void {
+    if (event.type === "ready") {
       this.started = true;
       if (this.startedTimer !== null) {
         window.clearTimeout(this.startedTimer);
@@ -240,51 +189,28 @@ export class AliyunRealtimeSpeech {
       this.pendingAudio = [];
       return;
     }
-    if (name === "TranscriptionResultChanged") {
-      this.partial = event.payload?.result?.trim() ?? "";
-      this.callbacks.onPartial(this.displayText());
-      return;
-    }
-    if (name === "SentenceEnd") {
-      const index = event.payload?.index;
-      const result = event.payload?.result?.trim();
-      if (typeof index === "number" && result) {
-        this.sentenceResults.set(index, result);
-      }
-      this.partial = "";
-      this.callbacks.onPartial(this.displayText());
-      return;
-    }
-    if (name === "TranscriptionCompleted") {
+    if (event.type === "final") {
       this.completed = true;
-      const text = this.finalText();
-      this.callbacks.onFinal(text);
+      this.finalText = event.text?.trim() ?? "";
+      this.clearTimers();
+      this.callbacks.onFinal(this.finalText);
       this.finishStop(null);
-      this.socket?.close();
       return;
     }
-    if (name === "TaskFailed") {
-      const message =
-        event.header?.status_message ??
-        event.header?.status_text ??
-        "Aliyun speech recognition failed.";
-      const error = new Error(message);
-      this.rejectStart(error);
-      this.callbacks.onError?.(error);
-      this.finishStop(error);
+    if (event.type === "error") {
+      this.fail(new Error(event.message || "SPEECH_RECOGNITION_FAILED"));
     }
   }
 
-  private finalText(): string {
-    return [...this.sentenceResults.entries()]
-      .sort(([left], [right]) => left - right)
-      .map(([, value]) => value)
-      .join("")
-      .trim();
-  }
-
-  private displayText(): string {
-    return `${this.finalText()}${this.partial}`.trim();
+  private fail(error: Error): void {
+    if (this.completed) return;
+    this.completed = true;
+    this.clearTimers();
+    this.rejectStart(error);
+    this.callbacks.onError?.(error);
+    this.finishStop(error);
+    this.socket?.close();
+    this.socket = null;
   }
 
   private finishStop(error: Error | null): void {
@@ -295,7 +221,7 @@ export class AliyunRealtimeSpeech {
     this.stopResolve = null;
     this.stopReject = null;
     if (error) reject?.(error);
-    else resolve?.(this.finalText());
+    else resolve?.(this.finalText);
   }
 
   private rejectStart(error: Error): void {
@@ -306,6 +232,13 @@ export class AliyunRealtimeSpeech {
     this.startedReject?.(error);
     this.startedResolve = null;
     this.startedReject = null;
+  }
+
+  private clearTimers(): void {
+    if (this.startedTimer !== null) window.clearTimeout(this.startedTimer);
+    if (this.stopTimer !== null) window.clearTimeout(this.stopTimer);
+    this.startedTimer = null;
+    this.stopTimer = null;
   }
 
   private async setupAudio(): Promise<void> {
@@ -325,8 +258,8 @@ export class AliyunRealtimeSpeech {
 
     if (context.audioWorklet) {
       const workletUrl = new URL(
-        "speech-pcm-worklet.js",
-        window.location.href,
+        "/speech-pcm-worklet.js",
+        window.location.origin,
       ).toString();
       await context.audioWorklet.addModule(workletUrl);
       this.worklet = new AudioWorkletNode(context, "canopy-studio-pcm-capture");

@@ -8,10 +8,10 @@
     "build": "tsup --config tsup.config.ts",
     "dev": "node --watch --import tsx src/index.ts",
     "start": "node dist/index.js",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@alicloud/pop-core": "^1.8.0",
     "@canopy-studio/codex-client": "workspace:*",
     "@canopy-studio/codex-protocol": "workspace:*",
     "@canopy-studio/config": "workspace:*",
@@ -28,6 +28,7 @@
     "@types/ws": "^8.18.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

@@ -8,7 +8,7 @@ import type { RuntimeStatus } from "@canopy-studio/contracts";
 import type { CanopyStudioConfig } from "@canopy-studio/config";
 import { CanopyStudioStore } from "@canopy-studio/storage";
 import { CodexManager } from "./services/codex-manager";
-import { AliyunSpeechService } from "./services/speech";
+import { DoubaoSpeechService } from "./services/speech";
 import { createEventRecorder } from "./services/event-recorder";
 import { registerRepositoryRoutes } from "./routes/repositories";
 import { registerConversationRoutes } from "./routes/conversations";
@@ -33,7 +33,7 @@ export async function buildServer(input: {
     codexBin: config.codexBin ?? undefined,
     codexYolo: config.codexYolo,
   });
-  const speech = new AliyunSpeechService(config.aliyunSpeech);
+  const speech = new DoubaoSpeechService(config.doubaoSpeech);
 
   const app = Fastify({
     logger: { level: config.logLevel },

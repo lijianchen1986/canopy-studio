@@ -10,7 +10,7 @@ import type {
   RuntimeStatus,
   SettingsSnapshot,
   SettingsUpdateResult,
-  SpeechCredentials,
+  SpeechSession,
   UpdateSettingsInput,
   WorktreeConversationState,
   WorktreeSummary,
@@ -42,8 +42,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
   repositories: () => request<RepositorySummary[]>("/api/repositories"),
-  speechCredentials: () =>
-    request<SpeechCredentials>("/api/speech/credentials"),
+  speechStatus: () => request<SpeechSession>("/api/speech/status"),
   selectDirectory: (options?: {
     language?: "zh" | "en";
     defaultPath?: string;

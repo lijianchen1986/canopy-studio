@@ -66,24 +66,10 @@ export function registerSettingsRoutes(
           config.updateUrl,
         logLevel: values.LOG_LEVEL ?? config.logLevel,
       },
-      aliyun: {
-        region: values.CANOPY_STUDIO_ALIYUN_NLS_REGION ?? config.aliyunSpeech.region,
-        gatewayUrl:
-          values.CANOPY_STUDIO_ALIYUN_NLS_GATEWAY ??
-          config.aliyunSpeech.gatewayUrl,
-        credentialsConfigured: {
-          appKey: Boolean(
-            values.CANOPY_STUDIO_ALIYUN_APP_KEY ?? config.aliyunSpeech.appKey,
-          ),
-          accessKeyId: Boolean(
-            values.CANOPY_STUDIO_ALIYUN_ACCESS_KEY_ID ??
-              config.aliyunSpeech.accessKeyId,
-          ),
-          accessKeySecret: Boolean(
-            values.CANOPY_STUDIO_ALIYUN_ACCESS_KEY_SECRET ??
-              config.aliyunSpeech.accessKeySecret,
-          ),
-        },
+      doubao: {
+        configured: Boolean(
+          values.CANOPY_STUDIO_DOUBAO_API_KEY ?? config.doubaoSpeech.apiKey,
+        ),
       },
     };
   };
@@ -110,9 +96,6 @@ export function registerSettingsRoutes(
         "https:",
       ]);
       validateUrl(input.runtime?.updateUrl, "CANOPY_STUDIO_UPDATE_URL", ["https:"]);
-      validateUrl(input.aliyun?.gatewayUrl, "CANOPY_STUDIO_ALIYUN_NLS_GATEWAY", [
-        "wss:",
-      ]);
       const updates: Record<string, string | undefined> = {
         CANOPY_STUDIO_HOST: input.runtime?.host,
         CANOPY_STUDIO_PORT:
@@ -129,17 +112,11 @@ export function registerSettingsRoutes(
         CANOPY_STUDIO_PUBLIC_URL: input.runtime?.publicUrl,
         CANOPY_STUDIO_UPDATE_URL: input.runtime?.updateUrl,
         LOG_LEVEL: input.runtime?.logLevel,
-        CANOPY_STUDIO_ALIYUN_NLS_REGION: input.aliyun?.region,
-        CANOPY_STUDIO_ALIYUN_NLS_GATEWAY: input.aliyun?.gatewayUrl,
-        CANOPY_STUDIO_ALIYUN_APP_KEY: input.secrets?.appKey,
-        CANOPY_STUDIO_ALIYUN_ACCESS_KEY_ID: input.secrets?.accessKeyId,
-        CANOPY_STUDIO_ALIYUN_ACCESS_KEY_SECRET: input.secrets?.accessKeySecret,
+        CANOPY_STUDIO_DOUBAO_API_KEY: input.secrets?.doubaoApiKey,
       };
       for (const secret of input.clearSecrets ?? []) {
         const key = {
-          appKey: "CANOPY_STUDIO_ALIYUN_APP_KEY",
-          accessKeyId: "CANOPY_STUDIO_ALIYUN_ACCESS_KEY_ID",
-          accessKeySecret: "CANOPY_STUDIO_ALIYUN_ACCESS_KEY_SECRET",
+          doubaoApiKey: "CANOPY_STUDIO_DOUBAO_API_KEY",
         }[secret];
         updates[key] = "";
       }

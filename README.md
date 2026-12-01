@@ -71,7 +71,7 @@ Canopy-Studio-<版本号>-win-x64.exe
 常用选项都在界面中配置，不需要手工编辑 `.env`：
 
 - “设置 → Codex 运行时”：完全访问开关、Codex 可执行文件路径、日志级别。
-- “设置 → 语音识别”：阿里云语音识别凭证、区域和网关地址。
+- “设置 → 语音识别”：豆包语音识别 API Key。
 - 保存后按界面提示重启 Canopy Studio，使修改生效。
 
 本地数据保存在：
@@ -99,7 +99,7 @@ https://github.com/lijianchen1986/canopy-studio/releases/latest/download/
 应用启动约 20 秒后检查一次，之后每 6 小时检查。新版本会先验证签名和安装包
 SHA-256，再等待当前 Agent 任务结束并备份本地数据，最后提示重启安装。
 
-也可以手动检查：点击左侧边栏底部的版本号（例如 `v0.1.0`）。如果没有新版本，
+也可以手动检查：点击左侧边栏底部的版本号（例如 `v0.1.2`）。如果没有新版本，
 按钮会显示当前版本；发现新版本后会显示下载进度，下载完成时按钮会切换为
 “重启并安装 Canopy Studio”。存在运行中的 Agent 任务时，更新会等待任务结束。
 
@@ -360,14 +360,17 @@ frpc/Caddy/frps 方案：
 
 ## 可选：语音输入
 
-语音输入使用阿里云智能语音交互 NLS。没有语音需求时无需配置。
+语音输入使用豆包流式语音识别模型 2.0 的一句话识别接口。没有语音需求时
+无需配置。
 
-打开左下角“设置 → 语音识别”，填写阿里云 AppKey、AccessKey ID、
-AccessKey Secret、服务区域和语音网关地址，保存后按提示重启。已保存的密钥
-不会回显，登录凭据不需要，也不应该手工写入 `.env` 文件。
+打开左下角“设置 → 语音识别”，只需填写
+[豆包 API Key](https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)，
+保存后按提示重启。模型、音频格式、网关和资源 ID 已使用推荐默认值，不需要
+用户配置。已保存的 API Key 不会回显，也不应该手工写入 `.env` 文件。
 
-AccessKey 只保存在运行 Canopy Studio 的本机，浏览器只会获得短期 NLS
-令牌。麦克风访问要求 HTTPS，浏览器认可的 localhost 除外。
+API Key 只保存在运行 Canopy Studio 的本机。浏览器通过本机 `agentd` 代理连接
+豆包语音服务，不会直接获得 API Key。麦克风访问要求 HTTPS，浏览器认可的
+localhost 除外。
 
 ## 验证和构建
 

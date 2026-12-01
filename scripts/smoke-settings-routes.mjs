@@ -16,9 +16,7 @@ fs.writeFileSync(
     "CANOPY_STUDIO_HOST=127.0.0.1",
     `CANOPY_STUDIO_PORT=${port}`,
     `CANOPY_STUDIO_DATA_DIR=${directory}`,
-    "CANOPY_STUDIO_ALIYUN_APP_KEY=app-secret",
-    "CANOPY_STUDIO_ALIYUN_ACCESS_KEY_ID=id-secret",
-    "CANOPY_STUDIO_ALIYUN_ACCESS_KEY_SECRET=access-secret",
+    "CANOPY_STUDIO_DOUBAO_API_KEY=speech-secret",
     "CUSTOM_VALUE=keep-me",
     "",
   ].join("\n"),
@@ -74,9 +72,7 @@ try {
         codexYolo: false,
         updateUrl: "https://updates.example.com/canopy-studio/stable/",
       },
-      aliyun: { region: "cn-shanghai" },
-      secrets: { accessKeySecret: "new-secret" },
-      clearSecrets: ["appKey"],
+      secrets: { doubaoApiKey: "new-secret" },
     }),
   });
   if (!saveResponse.ok) throw new Error(await saveResponse.text());
@@ -84,7 +80,7 @@ try {
   const saved = fs.readFileSync(configPath, "utf8");
   if (
     !saved.includes("CUSTOM_VALUE=keep-me") ||
-    !saved.includes("CANOPY_STUDIO_ALIYUN_APP_KEY=") ||
+    !saved.includes("CANOPY_STUDIO_DOUBAO_API_KEY=") ||
     !saved.includes("new-secret")
   ) {
     throw new Error("The environment file was not updated as expected.");
@@ -101,9 +97,7 @@ try {
   console.log(
     JSON.stringify({
       managedByDesktop: before.managedByDesktop,
-      appKeyConfigured: before.aliyun.credentialsConfigured.appKey,
-      accessKeySecretConfigured:
-        before.aliyun.credentialsConfigured.accessKeySecret,
+      doubaoConfigured: before.doubao.configured,
       deepRouteStatus: deepRoute.status,
       unknownSettingPreserved: true,
     }),

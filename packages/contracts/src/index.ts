@@ -78,21 +78,13 @@ export const updateSettingsInputSchema = z.object({
       logLevel: settingsText,
     })
     .optional(),
-  aliyun: z
-    .object({
-      region: settingsText,
-      gatewayUrl: settingsText,
-    })
-    .optional(),
   secrets: z
     .object({
-      appKey: z.string().max(1_024).optional(),
-      accessKeyId: z.string().max(1_024).optional(),
-      accessKeySecret: z.string().max(1_024).optional(),
+      doubaoApiKey: z.string().max(4_096).optional(),
     })
     .optional(),
   clearSecrets: z
-    .array(z.enum(["appKey", "accessKeyId", "accessKeySecret"]))
+    .array(z.enum(["doubaoApiKey"]))
     .optional(),
 });
 
@@ -124,12 +116,9 @@ export interface DirectoryListing {
   truncated: boolean;
 }
 
-export interface SpeechCredentials {
-  provider: "aliyun";
-  appKey: string;
+export interface SpeechSession {
+  provider: "doubao";
   websocketUrl: string;
-  token: string;
-  expiresAt: string;
   format: "pcm";
   sampleRate: 16000;
 }
@@ -411,14 +400,8 @@ export interface SettingsSnapshot {
     updateUrl: string;
     logLevel: string;
   };
-  aliyun: {
-    region: string;
-    gatewayUrl: string;
-    credentialsConfigured: {
-      appKey: boolean;
-      accessKeyId: boolean;
-      accessKeySecret: boolean;
-    };
+  doubao: {
+    configured: boolean;
   };
 }
 
