@@ -1,0 +1,9 @@
+# Caddy terminates TLS locally. The public cloud only forwards TCP bytes.
+https://canopy-studio.example.com:8443 {
+  reverse_proxy 127.0.0.1:4310
+
+  tls {
+    # Install the matching Caddy DNS provider module.
+    dns <provider> <credentials-from-local-secret-store>
+  }
+}

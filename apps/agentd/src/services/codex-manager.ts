@@ -1,0 +1,571 @@
+import type {
+  CanopyStudioEvent,
+  ConversationSummary,
+  EventDraft,
+  TimelineItem,
+} from "@canopy-studio/contracts";
+import {
+  CodexAppServerClient,
+  type CodexNotification,
+  type CodexServerRequest,
+} from "@canopy-studio/codex-client";
+import type { CodexV2 } from "@canopy-studio/codex-protocol";
+import { toTimelineItem } from "./timeline";
+
+interface PendingApproval {
+  conversationId: string;
+  kind: "command" | "fileChange";
+}
+
+function isUnsupportedMethodError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("thread/items/list is not supported yet") ||
+    message.includes("(-32601)")
+  );
+}
+
+export class CodexManager {
+  private readonly client: CodexAppServerClient;
+  private readonly codexYolo: boolean;
+  private readonly conversationIdByThread = new Map<string, string>();
+  private readonly loadedThreads = new Set<string>();
+  private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly activeTurnIds = new Set<string>();
+  private itemListingSupported: boolean | null = null;
+
+  constructor(
+    private readonly emit: (
+      conversationId: string,
+      event: EventDraft,
+    ) => CanopyStudioEvent,
+    options: { codexBin?: string; codexYolo?: boolean } = {},
+  ) {
+    this.codexYolo = options.codexYolo ?? false;
+    this.client = new CodexAppServerClient({
+      codexBin: options.codexBin,
+      yolo: this.codexYolo,
+      onNotification: (notification) => this.handleNotification(notification),
+      onServerRequest: (request) => this.handleServerRequest(request),
+      onStderr: (line) => console.error(`[codex] ${line}`),
+    });
+  }
+
+  async createThread(
+    repositoryId: string,
+    cwd: string,
+  ): Promise<ConversationSummary> {
+    await this.client.ensureStarted();
+    const response = await this.client.startThread({
+      cwd,
+      approvalPolicy: "never",
+      sandbox: this.codexYolo ? "danger-full-access" : "workspace-write",
+      serviceName: "canopy-studio",
+    });
+    this.conversationIdByThread.set(response.thread.id, response.thread.id);
+    this.loadedThreads.add(response.thread.id);
+    return this.toConversationSummary(response.thread, repositoryId);
+  }
+
+  async listConversations(
+    repositoryId: string,
+    cwd: string,
+  ): Promise<ConversationSummary[]> {
+    await this.client.ensureStarted();
+    const response = await this.client.listThreads({
+      cwd,
+      limit: 50,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      sourceKinds: ["cli", "vscode", "appServer"],
+    });
+    return response.data.map((thread) =>
+      this.toConversationSummary(thread, repositoryId),
+    );
+  }
+
+  async getConversationDetail(
+    threadId: string,
+    repositoryId: string,
+  ): Promise<{
+    conversation: ConversationSummary;
+    timeline: TimelineItem[];
+  }> {
+    await this.client.ensureStarted();
+    const { thread } = await this.client.readThread({ threadId });
+    this.conversationIdByThread.set(thread.id, thread.id);
+    return {
+      conversation: this.toConversationSummary(thread, repositoryId),
+      timeline: await this.readTimeline(thread.id),
+    };
+  }
+
+  private async readTimeline(threadId: string): Promise<TimelineItem[]> {
+    if (this.itemListingSupported !== false) {
+      try {
+        const items = await this.listAllItems(threadId);
+        this.itemListingSupported = true;
+        return items.map((entry) =>
+          toTimelineItem(entry.item, entry.turnId, {
+            startedAtMs: entry.startedAtMs ?? undefined,
+            completedAtMs: entry.completedAtMs ?? undefined,
+          }),
+        );
+      } catch (error) {
+        if (!isUnsupportedMethodError(error)) throw error;
+        this.itemListingSupported = false;
+      }
+    }
+
+    const { thread } = await this.client.readThread({
+      threadId,
+      includeTurns: true,
+    });
+    return thread.turns.flatMap((turn) =>
+      turn.items.map((item) => {
+        const turnStartedAtMs =
+          typeof turn.startedAt === "number"
+            ? turn.startedAt * 1_000
+            : undefined;
+        const turnCompletedAtMs =
+          typeof turn.completedAt === "number"
+            ? turn.completedAt * 1_000
+            : undefined;
+        return toTimelineItem(item, turn.id, {
+          startedAtMs:
+            item.startedAtMs ?? turnStartedAtMs,
+          completedAtMs: item.completedAtMs ?? turnCompletedAtMs,
+        });
+      }),
+    );
+  }
+
+  async readConversation(
+    threadId: string,
+    repositoryId = "",
+  ): Promise<ConversationSummary> {
+    await this.client.ensureStarted();
+    const { thread } = await this.client.readThread({ threadId });
+    this.conversationIdByThread.set(thread.id, thread.id);
+    return this.toConversationSummary(thread, repositoryId);
+  }
+
+  async startTurn(
+    conversation: ConversationSummary,
+    text: string,
+  ) {
+    await this.client.ensureStarted();
+    if (!this.loadedThreads.has(conversation.codexThreadId)) {
+      await this.client.resumeThread({
+        threadId: conversation.codexThreadId,
+        cwd: conversation.worktreePath,
+        approvalPolicy: "never",
+        sandbox: this.codexYolo ? "danger-full-access" : "workspace-write",
+        excludeTurns: true,
+      });
+      this.conversationIdByThread.set(
+        conversation.codexThreadId,
+        conversation.codexThreadId,
+      );
+      this.loadedThreads.add(conversation.codexThreadId);
+    }
+    return this.client.startTurn({
+      threadId: conversation.codexThreadId,
+      input: [{ type: "text", text, text_elements: [] }],
+      sandboxPolicy: this.codexYolo
+        ? { type: "dangerFullAccess" }
+        : {
+            type: "workspaceWrite",
+            writableRoots: [conversation.worktreePath],
+            networkAccess: false,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false,
+          },
+    });
+  }
+
+  async steerTurn(
+    conversation: ConversationSummary,
+    text: string,
+    expectedTurnId: string,
+  ) {
+    await this.client.ensureStarted();
+    return this.client.steerTurn({
+      threadId: conversation.codexThreadId,
+      expectedTurnId,
+      input: [{ type: "text", text, text_elements: [] }],
+    });
+  }
+
+  async interrupt(conversation: ConversationSummary, turnId: string) {
+    return this.client.interruptTurn({
+      threadId: conversation.codexThreadId,
+      turnId,
+    });
+  }
+
+  activeTurnCount(): number {
+    return this.activeTurnIds.size;
+  }
+
+  respondApproval(
+    conversation: ConversationSummary,
+    requestId: string,
+    decision: "accept" | "decline" | "cancel",
+  ): void {
+    const pending = this.pendingApprovals.get(requestId);
+    if (!pending || pending.conversationId !== conversation.id) {
+      throw new Error("Approval request is no longer active.");
+    }
+    this.client.respond(requestId, { decision });
+    this.pendingApprovals.delete(requestId);
+    this.emit(conversation.id, {
+      type: "approval.resolved",
+      conversationId: conversation.id,
+      payload: { requestId, decision },
+    });
+  }
+
+  async stop(): Promise<void> {
+    await this.client.stop();
+  }
+
+  private async listAllItems(
+    threadId: string,
+  ): Promise<CodexV2.ThreadItemEntry[]> {
+    const items: CodexV2.ThreadItemEntry[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await this.client.listThreadItems({
+        threadId,
+        limit: 200,
+        sortDirection: "asc",
+        cursor,
+      });
+      items.push(...page.data);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return items;
+  }
+
+  private toConversationSummary(
+    thread: CodexV2.Thread,
+    repositoryId: string,
+  ): ConversationSummary {
+    const title = thread.name?.trim() || thread.preview.trim();
+    return {
+      id: thread.id,
+      repositoryId,
+      worktreePath: thread.cwd,
+      codexThreadId: thread.id,
+      title: title || "New conversation",
+      status:
+        thread.status.type === "active"
+          ? "running"
+          : thread.status.type === "systemError"
+            ? "error"
+            : "idle",
+      createdAt: new Date(thread.createdAt * 1_000).toISOString(),
+      updatedAt: new Date(thread.updatedAt * 1_000).toISOString(),
+    };
+  }
+
+  private handleNotification(notification: CodexNotification): void {
+    const params = notification.params as Record<string, unknown> | undefined;
+    if (!params?.threadId) return;
+    const threadId = String(params.threadId);
+    const conversationId = this.conversationIdByThread.get(threadId);
+    if (!conversationId) return;
+
+    if (notification.method === "item/started" && params.item) {
+      const item = params.item as CodexV2.ThreadItem;
+      this.emit(conversationId, {
+        type: "timeline.item",
+        conversationId,
+        payload: {
+          item: toTimelineItem(item, String(params.turnId ?? ""), {
+            startedAtMs: Number(params.startedAtMs ?? 0),
+          }),
+        },
+      });
+      return;
+    }
+
+    if (notification.method === "item/completed" && params.item) {
+      const item = params.item as CodexV2.ThreadItem;
+      this.emit(conversationId, {
+        type: "timeline.item",
+        conversationId,
+        payload: {
+          item: toTimelineItem(item, String(params.turnId ?? ""), {
+            startedAtMs: Number(params.startedAtMs ?? item.startedAtMs ?? 0),
+            completedAtMs: Number(
+              params.completedAtMs ?? item.completedAtMs ?? Date.now(),
+            ),
+          }),
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "item/agentMessage/delta" &&
+      params.turnId &&
+      params.itemId &&
+      typeof params.delta === "string"
+    ) {
+      this.emit(conversationId, {
+        type: "timeline.delta",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          itemId: String(params.itemId),
+          kind: "agentMessage",
+          delta: params.delta,
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "item/commandExecution/outputDelta" &&
+      params.turnId &&
+      params.itemId &&
+      typeof params.delta === "string"
+    ) {
+      this.emit(conversationId, {
+        type: "timeline.delta",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          itemId: String(params.itemId),
+          kind: "commandOutput",
+          delta: params.delta,
+        },
+      });
+      return;
+    }
+
+    if (
+      (notification.method === "item/plan/delta" ||
+        notification.method === "item/reasoning/summaryTextDelta" ||
+        notification.method === "item/reasoning/textDelta") &&
+      params.turnId &&
+      params.itemId &&
+      typeof params.delta === "string"
+    ) {
+      const kind =
+        notification.method === "item/plan/delta"
+          ? "plan"
+          : notification.method === "item/reasoning/summaryTextDelta"
+            ? "reasoningSummary"
+            : "reasoningContent";
+      this.emit(conversationId, {
+        type: "timeline.delta",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          itemId: String(params.itemId),
+          kind,
+          delta: params.delta,
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "item/fileChange/patchUpdated" &&
+      params.turnId &&
+      params.itemId &&
+      Array.isArray(params.changes)
+    ) {
+      const changes = (params.changes as CodexV2.FileUpdateChange[]).map(
+        (change) => ({
+          path: change.path,
+          kind:
+            change.kind.type === "update" && change.kind.move_path
+              ? `update → ${change.kind.move_path}`
+              : change.kind.type,
+          diff: change.diff,
+        }),
+      );
+      this.emit(conversationId, {
+        type: "timeline.fileChanges",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          itemId: String(params.itemId),
+          changes,
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "item/mcpToolCall/progress" &&
+      params.turnId &&
+      params.itemId &&
+      typeof params.message === "string"
+    ) {
+      this.emit(conversationId, {
+        type: "timeline.progress",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          itemId: String(params.itemId),
+          message: params.message,
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "turn/plan/updated" &&
+      params.turnId
+    ) {
+      const explanation =
+        typeof params.explanation === "string" ? params.explanation : "";
+      const steps = Array.isArray(params.plan)
+        ? params.plan
+            .map((step) => {
+              const value = step as { step?: string; status?: string };
+              return value.step ? `- ${value.step} (${value.status ?? "pending"})` : "";
+            })
+            .filter(Boolean)
+            .join("\n")
+        : "";
+      this.emit(conversationId, {
+        type: "timeline.plan",
+        conversationId,
+        payload: {
+          threadId,
+          turnId: String(params.turnId),
+          text: [explanation, steps].filter(Boolean).join("\n\n"),
+        },
+      });
+      return;
+    }
+
+    if (
+      notification.method === "turn/diff/updated" &&
+      params.turnId &&
+      typeof params.diff === "string"
+    ) {
+      this.emit(conversationId, {
+        type: "turn.diff",
+        conversationId,
+        payload: { turnId: String(params.turnId), diff: params.diff },
+      });
+      return;
+    }
+
+    const turn = params.turn as
+      | { id: string; status?: string; error?: { message?: string } | null }
+      | undefined;
+    if (notification.method === "turn/started" && turn?.id) {
+      this.activeTurnIds.add(turn.id);
+      this.emit(conversationId, {
+        type: "turn.started",
+        conversationId,
+        payload: { turnId: turn.id },
+      });
+      return;
+    }
+
+    if (notification.method === "turn/completed" && turn?.id) {
+      this.activeTurnIds.delete(turn.id);
+      this.emit(conversationId, {
+        type: "turn.completed",
+        conversationId,
+        payload: {
+          turnId: turn.id,
+          status: turn.status ?? "completed",
+          error: turn.error?.message,
+        },
+      });
+      return;
+    }
+
+    if (notification.method === "warning" && typeof params.message === "string") {
+      this.emit(conversationId, {
+        type: "warning",
+        conversationId,
+        payload: { message: params.message },
+      });
+      return;
+    }
+
+    if (notification.method === "error") {
+      const errorParams = params.error as
+        | { message?: string }
+        | undefined;
+      this.emit(conversationId, {
+        type: "error",
+        conversationId,
+        payload: {
+          message:
+            errorParams?.message &&
+            !/(codex|app-server)/i.test(errorParams.message)
+              ? errorParams.message
+              : "Agent execution failed. Check the local agent service.",
+          willRetry: Boolean(params.willRetry),
+        },
+      });
+    }
+  }
+
+  private handleServerRequest(request: CodexServerRequest): void {
+    const params = request.params as
+      | {
+          threadId?: string;
+          command?: string;
+          cwd?: string;
+          reason?: string;
+        }
+      | undefined;
+    const conversationId = params?.threadId
+      ? this.conversationIdByThread.get(params.threadId)
+      : undefined;
+    if (!conversationId) {
+      this.client.respondError(
+        request.id,
+        `Canopy Studio does not handle ${request.method} for this thread.`,
+      );
+      return;
+    }
+
+    if (
+      request.method === "item/commandExecution/requestApproval" ||
+      request.method === "item/fileChange/requestApproval"
+    ) {
+      const requestId = String(request.id);
+      const kind =
+        request.method === "item/commandExecution/requestApproval"
+          ? "command"
+          : "fileChange";
+      this.pendingApprovals.set(requestId, { conversationId, kind });
+      this.emit(conversationId, {
+        type: "approval.requested",
+        conversationId,
+        payload: {
+          requestId,
+          kind,
+          command: params?.command,
+          cwd: params?.cwd,
+          reason: params?.reason,
+        },
+      });
+      return;
+    }
+
+    this.client.respondError(
+      request.id,
+      `${request.method} is not yet supported by Canopy Studio.`,
+    );
+  }
+}

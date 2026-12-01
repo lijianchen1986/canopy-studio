@@ -1,0 +1,47 @@
+appId: com.canopy.studio
+productName: Canopy Studio
+asar: true
+electronDist: node_modules/electron/dist
+directories:
+  output: ../../dist/windows
+files:
+  - main.cjs
+  - preload.cjs
+  - update-manager.cjs
+  - update-utils.cjs
+  - package.json
+extraResources:
+  - from: ../agentd/dist
+    to: agent
+    filter:
+      - index.js
+  - from: agent-package.json
+    to: agent/package.json
+  - from: ../web/dist
+    to: web
+  - from: update-public-key.pub
+    to: update-public-key.pub
+  - from: update-config.json
+    to: update-config.json
+win:
+  executableName: CanopyStudio
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Canopy-Studio-${version}-win-${arch}.${ext}
+  forceCodeSigning: false
+  signExecutable: false
+  signtoolOptions:
+    publisherName: Canopy Studio
+nsis:
+  include: build/installer.nsh
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+publish:
+  provider: generic
+  url: https://updates.example.com/canopy-studio/stable/

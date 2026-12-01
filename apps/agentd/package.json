@@ -1,0 +1,33 @@
+{
+  "name": "@canopy-studio/agentd",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsup --config tsup.config.ts",
+    "dev": "node --watch --import tsx src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@alicloud/pop-core": "^1.8.0",
+    "@canopy-studio/codex-client": "workspace:*",
+    "@canopy-studio/codex-protocol": "workspace:*",
+    "@canopy-studio/config": "workspace:*",
+    "@canopy-studio/contracts": "workspace:*",
+    "@canopy-studio/git-service": "workspace:*",
+    "@canopy-studio/storage": "workspace:*",
+    "@fastify/cors": "^11.4.3",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.7",
+    "fastify": "^5.12.8",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

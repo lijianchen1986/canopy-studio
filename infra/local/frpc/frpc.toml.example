@@ -1,0 +1,15 @@
+# Generated configuration should live under %LOCALAPPDATA%\Canopy Studio\tunnel.
+serverAddr = "canopy-studio.example.com"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "<FRP_TOKEN>"
+
+transport.tls.enable = true
+
+[[proxies]]
+name = "canopy-studio-https"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8443
+remotePort = 443

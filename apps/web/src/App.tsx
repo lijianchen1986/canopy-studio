@@ -1,0 +1,4681 @@
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  AlertCircle,
+  ArrowRight,
+  ArrowUp,
+  Brain,
+  ChevronDown,
+  Circle,
+  Columns2,
+  Columns3,
+  FileDiff,
+  Folder,
+  FolderGit2,
+  FolderSearch,
+  GitBranch,
+  GitBranchPlus,
+  GitMerge,
+  Globe2,
+  Grid2X2,
+  Languages,
+  ListChecks,
+  LoaderCircle,
+  Menu,
+  MessageSquare,
+  Mic,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Square,
+  Sun,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react";
+import type {
+  CanopyStudioEvent,
+  ConversationSummary,
+  GitChangesSummary,
+  RepositorySummary,
+  SettingsSnapshot,
+  TimelineItem,
+  WorktreeConversationEvent,
+  WorktreeConversationState,
+  WorktreeSummary,
+} from "@canopy-studio/contracts";
+import { api, websocketUrl } from "./api";
+import { useI18n, type Language } from "./i18n";
+import { AliyunRealtimeSpeech } from "./speech";
+import { useTheme, type Theme } from "./theme";
+
+const COMPOSER_MAX_HEIGHT = 240;
+const SIDEBAR_MIN_WIDTH = 248;
+const SIDEBAR_MAX_WIDTH = 520;
+const SIDEBAR_DEFAULT_WIDTH = 292;
+
+interface WorkspaceContext {
+  repositoryId: string;
+  repositoryName: string;
+  worktree: WorktreeSummary;
+}
+
+type SessionMode = "conversation" | "git";
+const PANE_KEYS = ["pane-1", "pane-2", "pane-3", "pane-4"] as const;
+type PaneKey = (typeof PANE_KEYS)[number];
+type WorkspaceLayout = "single" | "two" | "three" | "quad";
+
+const LAYOUT_COLUMNS: Record<WorkspaceLayout, PaneKey[][]> = {
+  single: [["pane-1"]],
+  two: [["pane-1"], ["pane-2"]],
+  three: [["pane-1"], ["pane-2"], ["pane-3"]],
+  quad: [
+    ["pane-1", "pane-3"],
+    ["pane-2", "pane-4"],
+  ],
+};
+
+const LAYOUT_PANE_ORDER: Record<WorkspaceLayout, PaneKey[]> = {
+  single: ["pane-1"],
+  two: ["pane-1", "pane-2"],
+  three: ["pane-1", "pane-2", "pane-3"],
+  quad: ["pane-1", "pane-2", "pane-3", "pane-4"],
+};
+
+function layoutForPaneCount(count: number): WorkspaceLayout {
+  if (count >= 4) return "quad";
+  if (count === 3) return "three";
+  if (count === 2) return "two";
+  return "single";
+}
+
+function layoutForPaneKey(paneKey: PaneKey): WorkspaceLayout {
+  if (paneKey === "pane-2") return "two";
+  if (paneKey === "pane-3") return "three";
+  if (paneKey === "pane-4") return "quad";
+  return "single";
+}
+
+interface WorkspaceSession extends WorkspaceContext {
+  conversationId?: string;
+  mode: SessionMode;
+  viewKey: string;
+}
+
+type WorkspacePanes = Record<PaneKey, WorkspaceSession | null>;
+type LayoutRatios = Record<"two" | "three", number[]>;
+
+interface WorkspaceSwitchError {
+  workspace: WorkspaceContext;
+  message: string;
+  paneKey?: PaneKey;
+}
+
+interface UserQuestionAnchor {
+  id: string;
+  text: string;
+}
+
+type AppRoute =
+  | { type: "home" }
+  | { type: "settings" }
+  | { type: "worktree"; repositoryId: string; worktreePath: string };
+
+function parseAppRoute(): AppRoute {
+  if (window.location.pathname === "/settings") return { type: "settings" };
+  const match = /^\/worktrees\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (match) {
+    const worktreePath = new URLSearchParams(window.location.search).get("path");
+    if (worktreePath) {
+      return {
+        type: "worktree",
+        repositoryId: decodeURIComponent(match[1]),
+        worktreePath,
+      };
+    }
+  }
+  return { type: "home" };
+}
+
+function appRoutePath(route: AppRoute): string {
+  if (route.type === "settings") return "/settings";
+  if (route.type === "worktree") {
+    return `/worktrees/${encodeURIComponent(route.repositoryId)}?path=${encodeURIComponent(route.worktreePath)}`;
+  }
+  return "/";
+}
+
+function appRouteKey(route: AppRoute): string {
+  return route.type === "worktree"
+    ? `worktree:${route.repositoryId}:${route.worktreePath}`
+    : route.type;
+}
+
+function isDesktopDevice(): boolean {
+  if (typeof navigator === "undefined" || typeof window === "undefined") {
+    return false;
+  }
+  const mobileUserAgent = /Android|iPhone|iPad|iPod|Mobile/i.test(
+    navigator.userAgent,
+  );
+  const coarsePointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+  return !mobileUserAgent && !coarsePointer;
+}
+
+function mergeEvents(current: CanopyStudioEvent[], incoming: CanopyStudioEvent[]) {
+  const bySequence = new Map<number, CanopyStudioEvent>();
+  for (const event of current) bySequence.set(event.seq, event);
+  for (const event of incoming) bySequence.set(event.seq, event);
+  return [...bySequence.values()].sort((left, right) => left.seq - right.seq);
+}
+
+function isWorktreeConversationEvent(
+  value: unknown,
+): value is WorktreeConversationEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Record<string, unknown>;
+  return (
+    event.type === "worktree.conversation" &&
+    typeof event.repositoryId === "string" &&
+    typeof event.worktreePath === "string" &&
+    typeof event.revision === "string"
+  );
+}
+
+function branchLabel(worktree: WorktreeSummary) {
+  return worktree.detached ? "detached" : worktree.branchName;
+}
+
+function worktreeLabel(worktree: WorktreeSummary) {
+  return worktree.displayName?.trim() || branchLabel(worktree);
+}
+
+function defaultWorktreePath(
+  repository: RepositorySummary,
+  branchName: string,
+): string {
+  const root = repository.rootPath.replace(/[\\/]+$/, "");
+  const separator = root.includes("\\") ? "\\" : "/";
+  const separatorIndex = root.lastIndexOf(separator);
+  const parent = separatorIndex > 0 ? root.slice(0, separatorIndex) : separator;
+  const suffix = branchName.trim()
+    ? branchName.trim().replace(/[\\/:*?"<>|]/g, "-")
+    : "new-worktree";
+  return `${parent}${separator}${repository.name}-${suffix}`;
+}
+
+function timelineToEvents(
+  conversationId: string,
+  timeline: TimelineItem[],
+): CanopyStudioEvent[] {
+  return timeline.map((item, index) => ({
+    seq: index + 1,
+    conversationId,
+    timestamp: item.startedAt,
+    type: "timeline.item",
+    payload: { item },
+  }));
+}
+
+function ParallelMark() {
+  return (
+    <svg
+      className="parallel-mark"
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        className="parallel-mark-track parallel-mark-track-left"
+        d="M8 26V9"
+      />
+      <path
+        className="parallel-mark-track parallel-mark-track-center"
+        d="M16 26V5"
+      />
+      <path
+        className="parallel-mark-track parallel-mark-track-right"
+        d="M24 26V12"
+      />
+      <circle
+        className="parallel-mark-node parallel-mark-node-left"
+        cx="8"
+        cy="12"
+        r="2.15"
+      />
+      <circle
+        className="parallel-mark-node parallel-mark-node-center"
+        cx="16"
+        cy="8"
+        r="2.4"
+      />
+      <circle
+        className="parallel-mark-node parallel-mark-node-right"
+        cx="24"
+        cy="15"
+        r="2.15"
+      />
+    </svg>
+  );
+}
+
+export default function App() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { theme, setTheme } = useTheme();
+  const isDesktop = useMemo(isDesktopDevice, []);
+  const [panes, setPanes] = useState<WorkspacePanes>({
+    "pane-1": null,
+    "pane-2": null,
+    "pane-3": null,
+    "pane-4": null,
+  });
+  const [focusedPane, setFocusedPane] = useState<PaneKey>("pane-1");
+  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
+    const stored = window.localStorage.getItem("canopy-studio.workspaceLayout");
+    if (
+      stored === "single" ||
+      stored === "two" ||
+      stored === "three" ||
+      stored === "quad"
+    ) {
+      return stored;
+    }
+    return isDesktop &&
+      window.localStorage.getItem("canopy-studio.splitView") === "true"
+      ? "two"
+      : "single";
+  });
+  const [columnRatios, setColumnRatios] = useState<LayoutRatios>(() => {
+    const defaults: LayoutRatios = {
+      two: [50, 50],
+      three: [1 / 3, 1 / 3, 1 / 3].map((ratio) => ratio * 100),
+    };
+    try {
+      const stored = JSON.parse(
+        window.localStorage.getItem("canopy-studio.layoutRatios") ?? "null",
+      ) as Partial<LayoutRatios> | null;
+      const valid = (value: unknown, count: number): value is number[] =>
+        Array.isArray(value) &&
+        value.length === count &&
+        value.every((ratio) => typeof ratio === "number" && ratio > 0) &&
+        Math.abs(value.reduce((sum, ratio) => sum + ratio, 0) - 100) < 0.5;
+      return {
+        two: valid(stored?.two, 2) ? stored.two : defaults.two,
+        three: valid(stored?.three, 3) ? stored.three : defaults.three,
+      };
+    } catch {
+      return defaults;
+    }
+  });
+  const [openingWorkspace, setOpeningWorkspace] =
+    useState<WorkspaceContext | null>(null);
+  const [workspaceError, setWorkspaceError] =
+    useState<WorkspaceSwitchError | null>(null);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [route, setRoute] = useState<AppRoute>(parseAppRoute);
+  const workspaceSelectionRef = useRef(0);
+  const appliedRouteRef = useRef("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem("canopy-studio.sidebarWidth"));
+    return Number.isFinite(saved) &&
+      saved >= SIDEBAR_MIN_WIDTH &&
+      saved <= SIDEBAR_MAX_WIDTH
+      ? saved
+      : SIDEBAR_DEFAULT_WIDTH;
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => window.localStorage.getItem("canopy-studio.sidebarCollapsed") === "true",
+  );
+  const [collapsedRepositories, setCollapsedRepositories] = useState<
+    Set<string>
+  >(() => new Set());
+  const [importOpen, setImportOpen] = useState(false);
+  const [worktreeRepository, setWorktreeRepository] =
+    useState<RepositorySummary | null>(null);
+
+  const repositories = useQuery({
+    queryKey: ["repositories"],
+    queryFn: api.repositories,
+    refetchInterval: 5_000,
+  });
+  const runtimeHealth = useQuery({
+    queryKey: ["runtime-health"],
+    queryFn: api.health,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
+
+  const focusedSession = panes[focusedPane];
+  const hasAnySession = PANE_KEYS.some((paneKey) => panes[paneKey] !== null);
+  const integratedMobileHeader =
+    !isDesktop && route.type === "worktree" && hasAnySession;
+  const layoutColumns = LAYOUT_COLUMNS[workspaceLayout];
+  const ratioKey = workspaceLayout === "three" ? "three" : "two";
+  const activeRatios =
+    workspaceLayout === "single" ? [100] : columnRatios[ratioKey];
+  const workspaceGridColumns = activeRatios
+    .map((ratio, index) =>
+      index === activeRatios.length - 1
+        ? `minmax(0, ${ratio}%)`
+        : `minmax(0, ${ratio}%) 5px`,
+    )
+    .join(" ");
+  const selectedWorktreePath =
+    openingWorkspace?.worktree.path ??
+    focusedSession?.worktree.path ??
+    workspaceError?.workspace.worktree.path ??
+    null;
+  const panesRef = useRef<WorkspacePanes>(panes);
+  const worktreeRevisionRef = useRef(new Map<string, string>());
+
+  const navigateRoute = (next: AppRoute, replace = false) => {
+    const nextPath = appRoutePath(next);
+    const currentPath = `${window.location.pathname}${window.location.search}`;
+    if (currentPath !== nextPath) {
+      window.history[replace ? "replaceState" : "pushState"]({}, "", nextPath);
+    }
+    setRoute(next);
+  };
+
+  const closeSettings = () => {
+    if (focusedSession) {
+      navigateRoute(
+        {
+          type: "worktree",
+          repositoryId: focusedSession.repositoryId,
+          worktreePath: focusedSession.worktree.path,
+        },
+        true,
+      );
+    } else {
+      navigateRoute({ type: "home" }, true);
+    }
+  };
+
+  useEffect(() => {
+    const updateRoute = () => setRoute(parseAppRoute());
+    window.addEventListener("popstate", updateRoute);
+    return () => window.removeEventListener("popstate", updateRoute);
+  }, []);
+
+  useEffect(() => {
+    panesRef.current = panes;
+  }, [panes]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    window.localStorage.setItem("canopy-studio.workspaceLayout", workspaceLayout);
+    window.localStorage.setItem(
+      "canopy-studio.layoutRatios",
+      JSON.stringify(columnRatios),
+    );
+  }, [columnRatios, isDesktop, workspaceLayout]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    window.localStorage.setItem(
+      "canopy-studio.sidebarCollapsed",
+      String(sidebarCollapsed),
+    );
+    window.localStorage.setItem("canopy-studio.sidebarWidth", String(sidebarWidth));
+  }, [isDesktop, sidebarCollapsed, sidebarWidth]);
+
+  const applyWorktreeConversationState = (
+    workspace: WorkspaceContext,
+    state: WorktreeConversationState,
+  ) => {
+    if (state.revision !== "uninitialized") {
+      const previous = worktreeRevisionRef.current.get(workspace.worktree.path);
+      if (previous && state.revision < previous) return;
+      worktreeRevisionRef.current.set(workspace.worktree.path, state.revision);
+    }
+    setPanes((current) => {
+      let changed = false;
+      const update = (
+        session: WorkspaceSession | null,
+      ): WorkspaceSession | null => {
+        if (!session || session.worktree.path !== workspace.worktree.path) {
+          return session;
+        }
+        const conversationId = state.conversation?.id;
+        if (session.conversationId === conversationId) return session;
+        changed = true;
+        if (conversationId && !session.conversationId) {
+          return {
+            ...session,
+            conversationId,
+            mode: "conversation",
+          };
+        }
+        return {
+          ...session,
+          conversationId,
+          mode: "conversation",
+          viewKey: conversationId
+            ? `conversation:${conversationId}:${state.revision}`
+            : `draft:${workspace.worktree.path}:${state.revision}`,
+        };
+      };
+      const next = Object.fromEntries(
+        PANE_KEYS.map((paneKey) => [paneKey, update(current[paneKey])]),
+      ) as WorkspacePanes;
+      return changed ? next : current;
+    });
+  };
+
+  const toggleRepository = (repositoryId: string) => {
+    setCollapsedRepositories((current) => {
+      const next = new Set(current);
+      if (next.has(repositoryId)) next.delete(repositoryId);
+      else next.add(repositoryId);
+      return next;
+    });
+  };
+
+  const handleConversationCreated = (
+    paneKey: PaneKey,
+    conversation: ConversationSummary,
+  ) => {
+    setPanes((current) => {
+      const session = current[paneKey];
+      if (!session || session.worktree.path !== conversation.worktreePath) {
+        return current;
+      }
+      return {
+        ...current,
+        [paneKey]: { ...session, conversationId: conversation.id },
+      };
+    });
+    void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+  };
+
+  const handleConversationSelected = (
+    paneKey: PaneKey,
+    conversation: ConversationSummary,
+  ) => {
+    setPanes((current) => {
+      const session = current[paneKey];
+      if (!session || session.worktree.path !== conversation.worktreePath) {
+        return current;
+      }
+      return {
+        ...current,
+        [paneKey]: {
+          ...session,
+          conversationId: conversation.id,
+          mode: "conversation",
+          viewKey: `conversation:${conversation.id}:${conversation.updatedAt}`,
+        },
+      };
+    });
+  };
+
+  const setSessionMode = (paneKey: PaneKey, mode: SessionMode) => {
+    setPanes((current) => ({
+      ...current,
+      [paneKey]: current[paneKey]
+        ? { ...current[paneKey], mode }
+        : current[paneKey],
+    }));
+  };
+
+  const startNewConversation = async (paneKey: PaneKey) => {
+    const current = panesRef.current[paneKey];
+    if (!current) return;
+    const state = await api.startNewWorktreeConversation(
+      current.repositoryId,
+      current.worktree.path,
+    );
+    applyWorktreeConversationState(current, state);
+  };
+
+  const changeWorkspaceLayout = (layout: WorkspaceLayout) => {
+    if (!isDesktop) return;
+    const visiblePanes = LAYOUT_PANE_ORDER[layout];
+    setPanes((current) => {
+      if (
+        visiblePanes.includes(focusedPane) ||
+        current[focusedPane] === null
+      ) {
+        return current;
+      }
+      const targetPane = visiblePanes[visiblePanes.length - 1];
+      const next = { ...current };
+      [next[focusedPane], next[targetPane]] = [
+        next[targetPane],
+        next[focusedPane],
+      ];
+      return next;
+    });
+    setWorkspaceLayout(layout);
+    setFocusedPane((current) =>
+      visiblePanes.includes(current)
+        ? current
+        : visiblePanes[visiblePanes.length - 1],
+    );
+  };
+
+  const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isDesktop) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    const maxWidth = Math.max(
+      SIDEBAR_MIN_WIDTH,
+      Math.min(SIDEBAR_MAX_WIDTH, window.innerWidth - 320),
+    );
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const handleMove = (move: PointerEvent) => {
+      setSidebarWidth(
+        Math.max(
+          SIDEBAR_MIN_WIDTH,
+          Math.min(maxWidth, startWidth + move.clientX - startX),
+        ),
+      );
+    };
+    const handleEnd = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleEnd);
+      window.removeEventListener("pointercancel", handleEnd);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleEnd);
+    window.addEventListener("pointercancel", handleEnd);
+  };
+
+  const startSplitResize = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    dividerIndex: number,
+  ) => {
+    const container = event.currentTarget.parentElement;
+    if (!container) return;
+    event.preventDefault();
+    const ratioKey = workspaceLayout === "three" ? "three" : "two";
+    const ratios = columnRatios[ratioKey];
+    if (dividerIndex < 0 || dividerIndex >= ratios.length - 1) return;
+    const bounds = container.getBoundingClientRect();
+    const availableWidth = Math.max(1, bounds.width - (ratios.length - 1) * 5);
+    const startX = event.clientX;
+    const pairTotal = ratios[dividerIndex] + ratios[dividerIndex + 1];
+    const minRatio = 18;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const handleMove = (move: PointerEvent) => {
+      const delta = ((move.clientX - startX) / availableWidth) * 100;
+      const nextLeft = Math.max(
+        minRatio,
+        Math.min(pairTotal - minRatio, ratios[dividerIndex] + delta),
+      );
+      const nextRight = pairTotal - nextLeft;
+      setColumnRatios((current) => ({
+        ...current,
+        [ratioKey]: current[ratioKey].map((ratio, index) =>
+          index === dividerIndex
+            ? nextLeft
+            : index === dividerIndex + 1
+              ? nextRight
+              : ratio,
+        ),
+      }));
+    };
+    const handleEnd = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleEnd);
+      window.removeEventListener("pointercancel", handleEnd);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleEnd);
+    window.addEventListener("pointercancel", handleEnd);
+  };
+
+  const handleSidebarResizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    setSidebarWidth((current) =>
+      Math.max(
+        SIDEBAR_MIN_WIDTH,
+        Math.min(
+          SIDEBAR_MAX_WIDTH,
+          current + (event.key === "ArrowLeft" ? -8 : 8),
+        ),
+      ),
+    );
+  };
+
+  const handleSplitResizeKey = (
+    event: KeyboardEvent<HTMLDivElement>,
+    dividerIndex: number,
+  ) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const ratioKey = workspaceLayout === "three" ? "three" : "two";
+    const delta = event.key === "ArrowLeft" ? -2 : 2;
+    setColumnRatios((current) => {
+      const ratios = current[ratioKey];
+      const pairTotal = ratios[dividerIndex] + ratios[dividerIndex + 1];
+      const nextLeft = Math.max(
+        18,
+        Math.min(pairTotal - 18, ratios[dividerIndex] + delta),
+      );
+      return {
+        ...current,
+        [ratioKey]: ratios.map((ratio, index) =>
+          index === dividerIndex
+            ? nextLeft
+            : index === dividerIndex + 1
+              ? pairTotal - nextLeft
+              : ratio,
+        ),
+      };
+    });
+  };
+
+  const closePane = (paneKey: PaneKey) => {
+    setWorkspaceError(null);
+    const current = panesRef.current;
+    const visiblePanes = LAYOUT_PANE_ORDER[workspaceLayout];
+    const closedIndex = visiblePanes.indexOf(paneKey);
+    const remainingPanes = visiblePanes.filter(
+      (candidate) => candidate !== paneKey,
+    );
+    const nextLayout = layoutForPaneCount(remainingPanes.length);
+    const nextPaneKeys = LAYOUT_PANE_ORDER[nextLayout];
+    const nextPanes: WorkspacePanes = {
+      "pane-1": null,
+      "pane-2": null,
+      "pane-3": null,
+      "pane-4": null,
+    };
+    remainingPanes.slice(0, nextPaneKeys.length).forEach((oldPaneKey, index) => {
+      nextPanes[nextPaneKeys[index]] = current[oldPaneKey];
+    });
+    const nextFocusedPane =
+      nextPaneKeys[
+        Math.max(0, Math.min(closedIndex, nextPaneKeys.length - 1))
+      ];
+    const nextSession = nextPanes[nextFocusedPane];
+    if (nextSession) {
+      navigateRoute({
+        type: "worktree",
+        repositoryId: nextSession.repositoryId,
+        worktreePath: nextSession.worktree.path,
+      });
+    } else {
+      navigateRoute({ type: "home" });
+    }
+    setPanes(nextPanes);
+    setWorkspaceLayout(nextLayout);
+    setFocusedPane(nextFocusedPane);
+  };
+
+  const selectWorktree = async (
+    workspace: WorkspaceContext,
+    options: { navigate?: boolean } = {},
+  ) => {
+    const nextRoute: AppRoute = {
+      type: "worktree",
+      repositoryId: workspace.repositoryId,
+      worktreePath: workspace.worktree.path,
+    };
+    appliedRouteRef.current = appRouteKey(nextRoute);
+    if (options.navigate !== false) navigateRoute(nextRoute);
+    setRouteError(null);
+    const existingPane = PANE_KEYS.find(
+      (paneKey) =>
+        panesRef.current[paneKey]?.worktree.path === workspace.worktree.path,
+    );
+    if (existingPane) {
+      setFocusedPane(existingPane);
+      if (!LAYOUT_PANE_ORDER[workspaceLayout].includes(existingPane)) {
+        setWorkspaceLayout(layoutForPaneKey(existingPane));
+      }
+      setSidebarOpen(false);
+      return;
+    }
+    const targetPane = focusedPane;
+    const selection = workspaceSelectionRef.current + 1;
+    workspaceSelectionRef.current = selection;
+    setSidebarOpen(false);
+    setWorkspaceError(null);
+    setOpeningWorkspace(workspace);
+
+    try {
+      const state = await api.currentWorktreeConversation(
+        workspace.repositoryId,
+        workspace.worktree.path,
+      );
+      if (workspaceSelectionRef.current !== selection) return;
+      const conversation = state.conversation;
+      if (state.revision !== "uninitialized") {
+        worktreeRevisionRef.current.set(
+          workspace.worktree.path,
+          state.revision,
+        );
+      }
+      setPanes((current) => {
+        const next = { ...current };
+        for (const paneKey of PANE_KEYS) {
+          if (
+            paneKey !== targetPane &&
+            next[paneKey]?.worktree.path === workspace.worktree.path
+          ) {
+            next[paneKey] = null;
+          }
+        }
+        next[targetPane] = {
+          ...workspace,
+          conversationId: conversation?.id,
+          mode: "conversation",
+          viewKey: conversation
+            ? `conversation:${conversation.id}:${state.revision}`
+            : `draft:${workspace.worktree.path}:${state.revision}`,
+        };
+        return next;
+      });
+      setFocusedPane(targetPane);
+    } catch (error) {
+      if (workspaceSelectionRef.current !== selection) return;
+      setWorkspaceError({
+        workspace,
+        paneKey: targetPane,
+        message:
+          error instanceof Error
+            ? error.message
+            : t("loadConversationError"),
+      });
+    } finally {
+      if (workspaceSelectionRef.current === selection) {
+        setOpeningWorkspace(null);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (route.type === "settings") return;
+    if (route.type === "home") {
+      appliedRouteRef.current = "home";
+      setRouteError(null);
+      setWorkspaceError(null);
+      if (hasAnySession) {
+        setPanes({
+          "pane-1": null,
+          "pane-2": null,
+          "pane-3": null,
+          "pane-4": null,
+        });
+        setWorkspaceLayout("single");
+        setFocusedPane("pane-1");
+      }
+      return;
+    }
+    const key = appRouteKey(route);
+    if (appliedRouteRef.current === key) return;
+    if (!repositories.data) return;
+    const repository = repositories.data.find(
+      (candidate) => candidate.id === route.repositoryId,
+    );
+    const worktree = repository?.worktrees.find(
+      (candidate) => candidate.path === route.worktreePath,
+    );
+    appliedRouteRef.current = key;
+    if (!repository || !worktree) {
+      setRouteError(t("workspaceRouteNotFound"));
+      return;
+    }
+    void selectWorktree(
+      {
+        repositoryId: repository.id,
+        repositoryName: repository.name,
+        worktree,
+      },
+      { navigate: false },
+    );
+  }, [route, repositories.data, hasAnySession, t]);
+
+  useEffect(() => {
+    let socket: WebSocket | null = null;
+    let retryTimer: number | undefined;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      socket = new WebSocket(websocketUrl());
+      socket.onopen = () => {
+        const seen = new Set<string>();
+        for (const session of Object.values(panesRef.current)) {
+          if (!session || seen.has(session.worktree.path)) continue;
+          seen.add(session.worktree.path);
+          void api
+            .currentWorktreeConversation(
+              session.repositoryId,
+              session.worktree.path,
+            )
+            .then((state) => applyWorktreeConversationState(session, state))
+            .catch(() => undefined);
+        }
+      };
+      socket.onmessage = (message) => {
+        try {
+          const event = JSON.parse(message.data as string) as unknown;
+          if (!isWorktreeConversationEvent(event)) return;
+          const current = Object.values(panesRef.current).find(
+            (session) =>
+              session?.repositoryId === event.repositoryId &&
+              session.worktree.path === event.worktreePath,
+          );
+          if (!current) return;
+          applyWorktreeConversationState(
+            {
+              repositoryId: event.repositoryId,
+              repositoryName: current.repositoryName,
+              worktree: current.worktree,
+            },
+            event,
+          );
+        } catch {
+          // Ignore malformed messages; the conversation socket also reconnects.
+        }
+      };
+      socket.onclose = () => {
+        if (!disposed) retryTimer = window.setTimeout(connect, 1_500);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      socket?.close();
+    };
+  }, []);
+
+  return (
+    <div
+      className={`app-shell ${
+        isDesktop && sidebarCollapsed ? "sidebar-collapsed" : ""
+      }`}
+    >
+      <aside
+        className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}
+        style={
+          isDesktop
+            ? {
+                width: sidebarWidth,
+                minWidth: sidebarWidth,
+                flexBasis: sidebarWidth,
+              }
+            : undefined
+        }
+      >
+        <div className="brand-row">
+          <div className="brand-mark">
+            <ParallelMark />
+          </div>
+          <div>
+            <div className="brand-name">Canopy Studio</div>
+          </div>
+          <button
+            className="icon-button sidebar-collapse-button"
+            onClick={() => setSidebarCollapsed(true)}
+            title={t("closeNavigation")}
+            aria-label={t("closeNavigation")}
+            aria-expanded="true"
+          >
+            <PanelLeftClose size={16} />
+          </button>
+          <button
+            className="icon-button mobile-only"
+            onClick={() => setSidebarOpen(false)}
+            title={t("closeNavigation")}
+            aria-label={t("closeNavigation")}
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <>
+            <button
+              className="add-repository"
+              onClick={() => setImportOpen(true)}
+            >
+              <Plus size={17} />
+              {t("addRepository")}
+            </button>
+
+            <div className="sidebar-section-label">
+              <span>{t("workspaces")}</span>
+              <button
+                className="icon-button"
+                onClick={() => void repositories.refetch()}
+                title={t("refreshRepositories")}
+                aria-label={t("refreshRepositories")}
+              >
+                <RefreshCw
+                  size={14}
+                  className={repositories.isFetching ? "spin" : undefined}
+                />
+              </button>
+            </div>
+
+            <div className="repository-list">
+              {repositories.data?.map((repository) => (
+            <section className="repository" key={repository.id}>
+              <div className="repository-heading">
+                <button
+                  className="repository-toggle"
+                  onClick={() => toggleRepository(repository.id)}
+                  aria-expanded={!collapsedRepositories.has(repository.id)}
+                  aria-label={repository.name}
+                >
+                  <ChevronDown
+                    size={14}
+                    className={
+                      collapsedRepositories.has(repository.id)
+                        ? "repository-chevron-collapsed"
+                        : undefined
+                    }
+                  />
+                  <FolderGit2 size={16} />
+                  <span title={repository.rootPath}>{repository.name}</span>
+                </button>
+                <button
+                  className="icon-button"
+                  onClick={() => setWorktreeRepository(repository)}
+                  title={t("createFeatureTitle")}
+                  aria-label={t("createWorktreeIn", {
+                    repository: repository.name,
+                  })}
+                >
+                  <GitBranchPlus size={16} />
+                </button>
+              </div>
+              {!collapsedRepositories.has(repository.id) && (
+                <div className="worktree-list">
+                  {repository.worktrees.map((worktree) => {
+                    const active = selectedWorktreePath === worktree.path;
+                    return (
+                      <div
+                        className={`worktree-row ${active ? "worktree-row-active" : ""}`}
+                        key={worktree.path}
+                      >
+                        <button
+                          className="worktree-main"
+                          title={`${worktreeLabel(worktree)} · ${branchLabel(worktree)} · ${worktree.path}`}
+                          onClick={() =>
+                            void selectWorktree({
+                              repositoryId: repository.id,
+                              repositoryName: repository.name,
+                              worktree,
+                            })
+                          }
+                        >
+                          <span className="worktree-topline">
+                            <Folder size={14} />
+                            <span className="worktree-branch">
+                              {worktreeLabel(worktree)}
+                            </span>
+                            {worktree.dirty && (
+                              <span
+                                className="dirty-dot"
+                                title={t("uncommittedChanges")}
+                              />
+                            )}
+                            {worktree.primary && (
+                              <span
+                                className="primary-label"
+                                title={t("localCheckoutDescription")}
+                              >
+                                {t("localCheckout")}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+              ))}
+
+              {repositories.isLoading && (
+                <div className="sidebar-loading">
+                  <LoaderCircle size={16} className="spin" />
+                  {t("loadingWorkspaces")}
+                </div>
+              )}
+
+              {!repositories.isLoading &&
+                repositories.data?.length === 0 && (
+                  <div className="sidebar-empty">{t("sidebarEmpty")}</div>
+                )}
+            </div>
+        </>
+
+        <div className="sidebar-footer">
+          <LanguageSwitcher />
+          <ThemeSwitcher theme={theme} setTheme={setTheme} />
+          <div className="sidebar-meta">
+            <button
+              type="button"
+              className={`sidebar-option-toggle sidebar-settings-button ${
+                route.type === "settings" ? "sidebar-option-toggle-active" : ""
+              }`}
+              onClick={() => {
+                navigateRoute({ type: "settings" });
+                setSidebarOpen(false);
+              }}
+              title={t("settingsTitle")}
+              aria-label={t("settingsTitle")}
+            >
+              <Settings2 size={12} />
+            </button>
+            <SidebarVersion fallbackVersion={runtimeHealth.data?.version} />
+          </div>
+        </div>
+        {isDesktop && !sidebarCollapsed && (
+          <div
+            className="sidebar-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("resizeSidebar")}
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuenow={Math.round(sidebarWidth)}
+            tabIndex={0}
+            onPointerDown={startSidebarResize}
+            onKeyDown={handleSidebarResizeKey}
+            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+          />
+        )}
+      </aside>
+
+      {sidebarOpen && (
+        <button
+          className="sidebar-backdrop"
+          title={t("closeNavigation")}
+          aria-label={t("closeNavigation")}
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <main
+        className={`main-panel ${
+          integratedMobileHeader ? "mobile-integrated-header" : ""
+        }`}
+      >
+        {isDesktop && sidebarCollapsed ? (
+          <button
+            className="icon-button desktop-sidebar-expand-floating"
+            onClick={() => setSidebarCollapsed(false)}
+            title={t("openNavigation")}
+            aria-label={t("openNavigation")}
+            aria-expanded="false"
+          >
+            <PanelLeftOpen size={17} />
+          </button>
+        ) : !isDesktop ? (
+          <header
+            className={`topbar mobile-topbar ${
+              integratedMobileHeader ? "mobile-topbar-overlay" : ""
+            }`}
+          >
+            <button
+              className="icon-button mobile-nav-button"
+              onClick={() => setSidebarOpen(true)}
+              title={t("openNavigation")}
+              aria-label={t("openNavigation")}
+            >
+              <Menu size={19} />
+            </button>
+          </header>
+        ) : null}
+
+        {route.type === "settings" ? (
+          <SettingsPage onClose={closeSettings} />
+        ) : routeError ? (
+          <div className="workspace-error-state">
+            <AlertCircle size={20} />
+            <strong>{t("workspaceRouteNotFound")}</strong>
+            <span>{routeError}</span>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => navigateRoute({ type: "home" })}
+            >
+              {t("returnHome")}
+            </button>
+          </div>
+        ) : openingWorkspace && !hasAnySession ? (
+          <div className="workspace-loading-state">
+            <LoaderCircle size={18} className="spin" />
+            <span>{t("openingWorkspace")}</span>
+          </div>
+        ) : workspaceError && !hasAnySession ? (
+          <div className="workspace-error-state">
+            <AlertCircle size={20} />
+            <strong>{t("loadConversationError")}</strong>
+            <span>{workspaceError.message}</span>
+            <button
+              className="secondary-button"
+              onClick={() => void selectWorktree(workspaceError.workspace)}
+            >
+              <RefreshCw size={14} />
+              {t("retry")}
+            </button>
+          </div>
+        ) : hasAnySession ? (
+          <div
+            className={`workspace-panes workspace-layout-${workspaceLayout} ${
+              workspaceLayout !== "single" ? "workspace-panes-grid" : ""
+            }`}
+            style={
+              workspaceLayout !== "single"
+                ? { gridTemplateColumns: workspaceGridColumns }
+                : undefined
+            }
+          >
+            {layoutColumns.map((column, columnIndex) => (
+              <Fragment key={`column-${columnIndex}`}>
+                <div
+                  className={`workspace-column ${
+                    column.length > 1 ? "workspace-column-stacked" : ""
+                  }`}
+                >
+                  {column.map((paneKey) => {
+                    const session = panes[paneKey];
+                    const focused = focusedPane === paneKey;
+                    return session ? (
+                      <section
+                        className={`workspace-pane ${
+                          workspaceLayout !== "single"
+                            ? "workspace-pane-split"
+                            : ""
+                        } ${focused ? "workspace-pane-focused" : ""}`}
+                        key={paneKey}
+                        onPointerDownCapture={() => setFocusedPane(paneKey)}
+                      >
+                        <ChatPanel
+                          key={`${paneKey}:${session.viewKey}`}
+                          session={session}
+                          mode={session.mode}
+                          onModeChange={(mode) =>
+                            setSessionMode(paneKey, mode)
+                          }
+                          onNewConversation={() =>
+                            startNewConversation(paneKey)
+                          }
+                          onConversationCreated={(conversation) =>
+                            handleConversationCreated(paneKey, conversation)
+                          }
+                          onConversationSelected={(conversation) =>
+                            handleConversationSelected(paneKey, conversation)
+                          }
+                          isDesktop={isDesktop}
+                          isFocused={focused}
+                          workspaceLayout={workspaceLayout}
+                          onLayoutChange={changeWorkspaceLayout}
+                          onClosePane={() => closePane(paneKey)}
+                        />
+                      </section>
+                    ) : (
+                      <EmptyWorkspacePane
+                        key={paneKey}
+                        focused={focused}
+                        loading={Boolean(openingWorkspace)}
+                        error={
+                          workspaceError?.paneKey === paneKey
+                            ? workspaceError.message
+                            : null
+                        }
+                        onFocus={() => setFocusedPane(paneKey)}
+                        onClose={() => closePane(paneKey)}
+                        onRetry={
+                          workspaceError?.paneKey === paneKey
+                            ? () =>
+                                void selectWorktree(workspaceError.workspace)
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
+                </div>
+                {workspaceLayout !== "single" &&
+                  columnIndex < layoutColumns.length - 1 && (
+                    <div
+                      className="split-resize-handle"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={t("resizePanes")}
+                      aria-valuemin={18}
+                      aria-valuemax={82}
+                      aria-valuenow={Math.round(activeRatios[columnIndex])}
+                      tabIndex={0}
+                      onPointerDown={(event) =>
+                        startSplitResize(event, columnIndex)
+                      }
+                      onKeyDown={(event) =>
+                        handleSplitResizeKey(event, columnIndex)
+                      }
+                      onDoubleClick={() =>
+                        setColumnRatios((current) => ({
+                          ...current,
+                          [ratioKey]: activeRatios.map(
+                            () => 100 / activeRatios.length,
+                          ),
+                        }))
+                      }
+                    />
+                  )}
+              </Fragment>
+            ))}
+          </div>
+        ) : (
+          <Welcome />
+        )}
+      </main>
+
+      {importOpen && (
+        <ImportRepositoryDialog
+          onClose={() => setImportOpen(false)}
+          onImported={() => {
+            setImportOpen(false);
+            void repositories.refetch();
+          }}
+        />
+      )}
+
+      {worktreeRepository && (
+        <CreateFeatureDialog
+          repository={worktreeRepository}
+          onClose={() => setWorktreeRepository(null)}
+          onCreated={(worktree) => {
+            const repository = worktreeRepository;
+            setWorktreeRepository(null);
+            void repositories.refetch();
+            void selectWorktree({
+              repositoryId: repository.id,
+              repositoryName: repository.name,
+              worktree,
+            });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface SettingsForm {
+  codexBin: string;
+  codexYolo: boolean;
+  logLevel: string;
+  region: string;
+  gatewayUrl: string;
+  appKey: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+}
+
+type SettingsSecretKey = "appKey" | "accessKeyId" | "accessKeySecret";
+
+function settingsFormFromSnapshot(snapshot: SettingsSnapshot): SettingsForm {
+  return {
+    codexBin: snapshot.runtime.codexBin,
+    codexYolo: snapshot.runtime.codexYolo,
+    logLevel: snapshot.runtime.logLevel,
+    region: snapshot.aliyun.region,
+    gatewayUrl: snapshot.aliyun.gatewayUrl,
+    appKey: "",
+    accessKeyId: "",
+    accessKeySecret: "",
+  };
+}
+
+function SettingsPage({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
+  const query = useQuery({
+    queryKey: ["settings"],
+    queryFn: api.settings,
+    retry: false,
+  });
+  const [form, setForm] = useState<SettingsForm | null>(null);
+  const [clearedSecrets, setClearedSecrets] = useState<Set<SettingsSecretKey>>(
+    () => new Set(),
+  );
+  const [saved, setSaved] = useState(false);
+  const mutation = useMutation({
+    mutationFn: api.updateSettings,
+    onSuccess: () => {
+      setSaved(true);
+      setClearedSecrets(new Set());
+      setForm((current) =>
+        current
+          ? { ...current, appKey: "", accessKeyId: "", accessKeySecret: "" }
+          : current,
+      );
+      void query.refetch();
+    },
+  });
+
+  useEffect(() => {
+    if (query.data) setForm(settingsFormFromSnapshot(query.data));
+  }, [query.data]);
+
+  const updateField = <Key extends keyof SettingsForm>(
+    key: Key,
+    value: SettingsForm[Key],
+  ) => {
+    setSaved(false);
+    setForm((current) => (current ? { ...current, [key]: value } : current));
+  };
+
+  const updateSecret = (key: SettingsSecretKey, value: string) => {
+    setSaved(false);
+    if (value) {
+      setClearedSecrets((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+    updateField(key, value);
+  };
+
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (!form) return;
+    const runtime = {
+      codexBin: form.codexBin.trim(),
+      codexYolo: form.codexYolo,
+      logLevel: form.logLevel.trim(),
+    };
+    mutation.mutate({
+      runtime,
+      aliyun: {
+        region: form.region.trim(),
+        gatewayUrl: form.gatewayUrl.trim(),
+      },
+      secrets: {
+        ...(form.appKey.trim() ? { appKey: form.appKey.trim() } : {}),
+        ...(form.accessKeyId.trim()
+          ? { accessKeyId: form.accessKeyId.trim() }
+          : {}),
+        ...(form.accessKeySecret.trim()
+          ? { accessKeySecret: form.accessKeySecret.trim() }
+          : {}),
+      },
+      clearSecrets: [...clearedSecrets],
+    });
+  };
+
+  const secretConfigured = query.data?.aliyun.credentialsConfigured;
+
+  return (
+    <section className="settings-page">
+      <header className="settings-header">
+        <div>
+          <span className="eyebrow">{t("settingsEyebrow")}</span>
+          <h1>{t("settingsTitle")}</h1>
+          <p>{t("settingsSubtitle")}</p>
+        </div>
+        <button type="button" className="secondary-button" onClick={onClose}>
+          <X size={14} />
+          {t("closeSettings")}
+        </button>
+      </header>
+
+      {query.isLoading ? (
+        <div className="settings-loading">
+          <LoaderCircle size={17} className="spin" />
+          {t("loading")}
+        </div>
+      ) : query.error ? (
+        <div className="settings-error">
+          <AlertCircle size={18} />
+          <strong>{t("settingsLoadError")}</strong>
+          <span>{query.error.message}</span>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw size={14} />
+            {t("retry")}
+          </button>
+        </div>
+      ) : form ? (
+        <form className="settings-form" onSubmit={save}>
+          <section className="settings-section">
+            <div className="settings-section-heading">
+              <Wrench size={16} />
+              <div>
+                <h2>{t("codexSettings")}</h2>
+                <p>{t("codexSettingsHint")}</p>
+              </div>
+            </div>
+            <div className="settings-grid settings-grid-single">
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  checked={form.codexYolo}
+                  onChange={(event) =>
+                    updateField("codexYolo", event.target.checked)
+                  }
+                />
+                <span>
+                  <strong>{t("yoloLabel")}</strong>
+                  <small>{t("yoloHint")}</small>
+                </span>
+              </label>
+            </div>
+            <details className="settings-disclosure">
+              <summary>{t("advancedCodexSettings")}</summary>
+              <div className="settings-grid">
+                <label className="settings-field settings-field-wide">
+                  <span>{t("codexBinLabel")}</span>
+                  <input
+                    className="text-field"
+                    value={form.codexBin}
+                    onChange={(event) =>
+                      updateField("codexBin", event.target.value)
+                    }
+                    placeholder={t("codexAutoDetectPlaceholder")}
+                  />
+                  <small className="settings-field-hint">
+                    {t("codexBinHint")}
+                  </small>
+                </label>
+                <label className="settings-field">
+                  <span>{t("logLevelLabel")}</span>
+                  <select
+                    className="text-field"
+                    value={form.logLevel}
+                    onChange={(event) =>
+                      updateField("logLevel", event.target.value)
+                    }
+                  >
+                    <option value="info">info</option>
+                    <option value="warn">warn</option>
+                    <option value="error">error</option>
+                    <option value="debug">debug</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          </section>
+
+          <section className="settings-section">
+            <div className="settings-section-heading">
+              <Mic size={16} />
+              <div>
+                <h2>{t("voiceSettings")}</h2>
+                <p>{t("secretKeepHint")}</p>
+              </div>
+            </div>
+            <div className="settings-grid">
+              {(
+                [
+                  ["appKey", "appKeyLabel"],
+                  ["accessKeyId", "accessKeyIdLabel"],
+                  ["accessKeySecret", "accessKeySecretLabel"],
+                ] as const
+              ).map(([key, labelKey]) => {
+                const configured = Boolean(secretConfigured?.[key]);
+                return (
+                  <label
+                    className="settings-field settings-field-wide"
+                    key={key}
+                  >
+                    <span className="settings-secret-label">
+                      {t(labelKey)}
+                      <em>
+                        {configured
+                          ? t("configured")
+                          : t("notConfigured")}
+                      </em>
+                    </span>
+                    <div className="settings-secret-row">
+                      <input
+                        className="text-field"
+                        type="password"
+                        autoComplete="new-password"
+                        value={form[key]}
+                        onChange={(event) =>
+                          updateSecret(key, event.target.value)
+                        }
+                        placeholder={
+                          configured
+                            ? t("secretConfiguredPlaceholder")
+                            : t("secretEmptyPlaceholder")
+                        }
+                      />
+                      {configured && (
+                        <button
+                          type="button"
+                          className="secondary-button compact"
+                          onClick={() => {
+                            setSaved(false);
+                            setForm((current) =>
+                              current ? { ...current, [key]: "" } : current,
+                            );
+                            setClearedSecrets((current) => {
+                              const next = new Set(current);
+                              next.add(key);
+                              return next;
+                            });
+                          }}
+                        >
+                          {clearedSecrets.has(key)
+                            ? t("clearedOnSave")
+                            : t("clearSecret")}
+                        </button>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+              <label className="settings-field">
+                <span>{t("regionLabel")}</span>
+                <input
+                  className="text-field"
+                  value={form.region}
+                  onChange={(event) =>
+                    updateField("region", event.target.value)
+                  }
+                />
+              </label>
+              <label className="settings-field settings-field-wide">
+                <span>{t("gatewayLabel")}</span>
+                <input
+                  className="text-field"
+                  value={form.gatewayUrl}
+                  onChange={(event) =>
+                    updateField("gatewayUrl", event.target.value)
+                  }
+                />
+              </label>
+            </div>
+          </section>
+
+          <details className="settings-section settings-diagnostics">
+            <summary>
+              <Settings2 size={16} />
+              <div>
+                <h2>{t("diagnostics")}</h2>
+                <p>{t("diagnosticsHint")}</p>
+              </div>
+              <ChevronDown size={15} />
+            </summary>
+            <dl className="settings-diagnostics-list">
+              <div>
+                <dt>{t("diagnosticLocalService")}</dt>
+                <dd>
+                  http://{query.data?.runtime.host}:{query.data?.runtime.port}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("diagnosticCodexPath")}</dt>
+                <dd>
+                  {query.data?.runtime.codexBin || t("codexAutoDetected")}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("dataDirectoryLabel")}</dt>
+                <dd>{query.data?.runtime.dataDirectory}</dd>
+              </div>
+              <div>
+                <dt>{t("webRootLabel")}</dt>
+                <dd>{query.data?.runtime.webRoot}</dd>
+              </div>
+              <div>
+                <dt>{t("publicUrlLabel")}</dt>
+                <dd>
+                  {query.data?.runtime.publicUrl || t("notConfigured")}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("updateUrlLabel")}</dt>
+                <dd>
+                  {query.data?.runtime.updateUrl || t("notConfigured")}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("configurationFile")}</dt>
+                <dd>{query.data?.configFilePath}</dd>
+              </div>
+            </dl>
+          </details>
+
+          {mutation.error && (
+            <div className="inline-error">
+              <AlertCircle size={15} />
+              {t("settingsSaveError")}: {mutation.error.message}
+            </div>
+          )}
+          {saved && (
+            <div className="settings-saved">
+              <Circle size={10} fill="currentColor" />
+              <div>
+                <strong>{t("settingsSaved")}</strong>
+                <span>{t("restartRequiredHint")}</span>
+              </div>
+              {window.canopyStudio?.restartApp ? (
+                <button
+                  type="button"
+                  className="primary-button compact"
+                  onClick={() =>
+                    void window.canopyStudio?.restartApp(
+                      `${window.location.pathname}${window.location.search}`,
+                    )
+                  }
+                >
+                  <RefreshCw size={14} />
+                  {t("restartCanopyStudio")}
+                </button>
+              ) : (
+                <span className="settings-restart-hint">
+                  {t("restartUnavailable")}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="settings-actions">
+            <button
+              type="submit"
+              className="primary-button compact"
+              disabled={mutation.isPending}
+            >
+              {mutation.isPending && (
+                <LoaderCircle size={14} className="spin" />
+              )}
+              {mutation.isPending ? t("savingSettings") : t("saveSettings")}
+            </button>
+          </div>
+        </form>
+      ) : null}
+    </section>
+  );
+}
+
+function LanguageSwitcher() {
+  const { language, setLanguage, t } = useI18n();
+  const nextLanguage: Language = language === "zh" ? "en" : "zh";
+  const label =
+    nextLanguage === "en" ? t("switchToEnglish") : t("switchToChinese");
+
+  return (
+    <button
+      type="button"
+      className="sidebar-option-toggle language-toggle"
+      onClick={() => setLanguage(nextLanguage)}
+      title={label}
+      aria-label={label}
+    >
+      <Languages size={12} />
+      <span>{nextLanguage === "en" ? "EN" : "中"}</span>
+    </button>
+  );
+}
+
+function SidebarVersion({ fallbackVersion }: { fallbackVersion?: string }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<CanopyStudioUpdateStatus | null>(null);
+  const updates = window.canopyStudio?.updates;
+
+  useEffect(() => {
+    if (!updates) return;
+    let active = true;
+    void updates
+      .getStatus()
+      .then((next) => {
+        if (active && next) setStatus(next);
+      })
+      .catch(() => undefined);
+    const unsubscribe = updates.onStatus((next) => {
+      if (active) setStatus(next);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [updates]);
+
+  const version = status?.currentVersion ?? fallbackVersion ?? "0.1.0";
+  if (!updates) {
+    return <span className="sidebar-version">v{version}</span>;
+  }
+
+  const busy =
+    status?.state === "checking" ||
+    status?.state === "downloading" ||
+    status?.state === "installing";
+  const ready = status?.state === "downloaded";
+  const deferred = status?.state === "deferred";
+  const disabled = status?.state === "disabled";
+  const label = busy
+    ? status?.state === "downloading"
+      ? t("downloadingUpdate", {
+          progress: Math.round(status.progress ?? 0),
+        })
+      : status?.state === "installing"
+        ? t("installingUpdate")
+        : t("checkingForUpdates")
+    : ready
+      ? t("updateReady", { version: status?.availableVersion ?? "" })
+      : deferred
+        ? t("updateDeferred")
+        : disabled
+          ? t("updatesNotConfigured")
+          : status?.state === "error"
+            ? t("updateFailed")
+            : status?.state === "up-to-date"
+              ? t("upToDate")
+              : t("checkForUpdates");
+
+  return (
+    <button
+      type="button"
+      className={`sidebar-version sidebar-version-button ${
+        ready ? "sidebar-version-ready" : deferred ? "sidebar-version-waiting" : ""
+      }`}
+      onClick={() => {
+        if (busy || disabled) return;
+        if (ready) {
+          void updates.install();
+        } else {
+          void updates.check();
+        }
+      }}
+      disabled={busy || disabled}
+      title={label}
+      aria-label={label}
+    >
+      {busy && <LoaderCircle size={11} className="spin" />}
+      {ready && <RefreshCw size={11} />}
+      <span>{ready ? `v${status?.availableVersion}` : `v${version}`}</span>
+    </button>
+  );
+}
+
+function ThemeSwitcher({
+  theme,
+  setTheme,
+}: {
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+}) {
+  const { t } = useI18n();
+  const nextTheme: Theme = theme === "dark" ? "light" : "dark";
+  const label =
+    nextTheme === "dark" ? t("switchToDark") : t("switchToLight");
+
+  return (
+    <button
+      type="button"
+      className="sidebar-option-toggle"
+      onClick={() => setTheme(nextTheme)}
+      title={label}
+      aria-label={label}
+    >
+      {nextTheme === "light" ? <Sun size={12} /> : <Moon size={12} />}
+    </button>
+  );
+}
+
+function Welcome() {
+  const { t } = useI18n();
+  return (
+    <div className="welcome">
+      <div className="welcome-glow" />
+      <div className="welcome-mark">
+        <ParallelMark />
+      </div>
+      <p className="eyebrow">{t("welcomeEyebrow")}</p>
+      <h1>{t("welcomeTitle")}</h1>
+      <div className="welcome-workflow">
+        <div className="workflow-step">
+          <span className="workflow-number">01</span>
+          <div>
+            <strong>{t("workflowCreateTitle")}</strong>
+            <span>{t("workflowCreateCopy")}</span>
+          </div>
+        </div>
+        <ArrowRight size={17} className="workflow-arrow" />
+        <div className="workflow-step">
+          <span className="workflow-number">02</span>
+          <div>
+            <strong>{t("workflowDevelopTitle")}</strong>
+            <span>{t("workflowDevelopCopy")}</span>
+          </div>
+        </div>
+        <ArrowRight size={17} className="workflow-arrow" />
+        <div className="workflow-step">
+          <span className="workflow-number">03</span>
+          <div>
+            <strong>{t("workflowMergeTitle")}</strong>
+            <span>{t("workflowMergeCopy")}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmptyWorkspacePane({
+  focused,
+  loading,
+  error,
+  onFocus,
+  onClose,
+  onRetry,
+}: {
+  focused: boolean;
+  loading: boolean;
+  error: string | null;
+  onFocus: () => void;
+  onClose: () => void;
+  onRetry?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <section
+      className={`workspace-pane workspace-pane-split ${
+        focused ? "workspace-pane-focused" : ""
+      }`}
+      onPointerDownCapture={onFocus}
+    >
+      <div className="empty-pane-toolbar">
+        <span>{t("splitView")}</span>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onClose}
+          title={t("closePane")}
+          aria-label={t("closePane")}
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <div className="empty-pane-body">
+        {error ? (
+          <>
+            <AlertCircle size={20} />
+            <h2>{t("loadConversationError")}</h2>
+            <p>{error}</p>
+            {onRetry && (
+              <button className="secondary-button" onClick={onRetry}>
+                <RefreshCw size={14} />
+                {t("retry")}
+              </button>
+            )}
+          </>
+        ) : loading ? (
+          <>
+            <LoaderCircle size={20} className="spin" />
+            <h2>{t("openingWorkspace")}</h2>
+          </>
+        ) : (
+          <>
+            <Columns2 size={22} />
+            <h2>{t("chooseWorktreePane")}</h2>
+            <p>{t("chooseWorktreePaneHint")}</p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ChatPanel({
+  session,
+  mode,
+  onModeChange,
+  onNewConversation,
+  onConversationCreated,
+  onConversationSelected,
+  isDesktop,
+  isFocused,
+  workspaceLayout,
+  onLayoutChange,
+  onClosePane,
+}: {
+  session: WorkspaceSession;
+  mode: SessionMode;
+  onModeChange: (mode: SessionMode) => void;
+  onNewConversation: () => Promise<void>;
+  onConversationCreated: (conversation: ConversationSummary) => void;
+  onConversationSelected: (conversation: ConversationSummary) => void;
+  isDesktop: boolean;
+  isFocused: boolean;
+  workspaceLayout: WorkspaceLayout;
+  onLayoutChange: (layout: WorkspaceLayout) => void;
+  onClosePane: () => void;
+}) {
+  const { t, formatDateTime } = useI18n();
+  const [conversation, setConversation] = useState<ConversationSummary | null>(null);
+  const [events, setEvents] = useState<CanopyStudioEvent[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [startingNewConversation, setStartingNewConversation] = useState(false);
+  const [conversationMenuOpen, setConversationMenuOpen] = useState(false);
+  const [selectingConversationId, setSelectingConversationId] = useState<
+    string | null
+  >(null);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [gitSelection, setGitSelection] =
+    useState<ChangeSelection | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const questionRailRef = useRef<HTMLDivElement>(null);
+  const conversationMenuRef = useRef<HTMLDivElement>(null);
+  const layoutControlRef = useRef<HTMLDivElement>(null);
+  const questionMenuListRef = useRef<HTMLDivElement>(null);
+  const questionRailCloseTimerRef = useRef<number | undefined>(undefined);
+  const conversationScrollTopRef = useRef(0);
+  const keepConversationAtBottomRef = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [questionRailOpen, setQuestionRailOpen] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<
+    "idle" | "connecting" | "recording" | "stopping"
+  >("idle");
+  const [voicePartial, setVoicePartial] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const speechRef = useRef<AliyunRealtimeSpeech | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const gitChanges = useQuery({
+    queryKey: [
+      "git-changes",
+      session.repositoryId,
+      session.worktree.path,
+    ],
+    queryFn: () =>
+      api.gitChanges(session.repositoryId, session.worktree.path),
+    refetchInterval: 3_000,
+  });
+  const conversationHistory = useQuery({
+    queryKey: [
+      "conversation-history",
+      session.repositoryId,
+      session.worktree.path,
+    ],
+    queryFn: () =>
+      api.conversations(session.worktree.path, session.repositoryId),
+    enabled: conversationMenuOpen,
+    staleTime: 0,
+  });
+  const changedFileCount = gitChanges.data?.files.length ?? 0;
+  const gitStatusTitle = [
+    gitChanges.data?.branch,
+    gitChanges.data?.upstream,
+    `${t("ahead")} ${gitChanges.data?.ahead ?? 0}`,
+    `${t("behind")} ${gitChanges.data?.behind ?? 0}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const userQuestions = useMemo<UserQuestionAnchor[]>(() => {
+    const questions = new Map<string, UserQuestionAnchor>();
+    for (const event of events) {
+      if (event.type !== "timeline.item") continue;
+      const item = event.payload.item;
+      if (item.type === "userMessage") {
+        questions.set(item.id, { id: item.id, text: item.text });
+      }
+    }
+    return [...questions.values()];
+  }, [events]);
+
+  useEffect(() => {
+    if (!layoutMenuOpen) return;
+    const closeMenu = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !layoutControlRef.current?.contains(event.target)
+      ) {
+        setLayoutMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeMenu);
+    return () => document.removeEventListener("pointerdown", closeMenu);
+  }, [layoutMenuOpen]);
+
+  useEffect(() => {
+    if (!conversationMenuOpen) return;
+    const closeMenu = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !conversationMenuRef.current?.contains(event.target)
+      ) {
+        setConversationMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeMenu);
+    return () => document.removeEventListener("pointerdown", closeMenu);
+  }, [conversationMenuOpen]);
+
+  const findQuestionElement = (questionId: string): HTMLElement | null => {
+    const node = scrollRef.current;
+    if (!node) return null;
+    return (
+      [...node.querySelectorAll<HTMLElement>("[data-timeline-id]")].find(
+        (element) => element.dataset.timelineId === questionId,
+      ) ?? null
+    );
+  };
+
+  const updateActiveQuestion = () => {
+    const node = scrollRef.current;
+    if (!node || userQuestions.length === 0) {
+      setActiveQuestionId(null);
+      return;
+    }
+    const readingLine =
+      node.getBoundingClientRect().top + Math.min(node.clientHeight * 0.35, 180);
+    const questionElements = new Map(
+      [...node.querySelectorAll<HTMLElement>("[data-timeline-id]")].map(
+        (element) => [element.dataset.timelineId, element],
+      ),
+    );
+    let activeId = userQuestions[0].id;
+    for (const question of userQuestions) {
+      const element = questionElements.get(question.id);
+      if (!element) continue;
+      if (element.getBoundingClientRect().top <= readingLine) {
+        activeId = question.id;
+      } else {
+        break;
+      }
+    }
+    setActiveQuestionId(activeId);
+  };
+
+  const scrollToQuestion = (question: UserQuestionAnchor) => {
+    const node = scrollRef.current;
+    const element = findQuestionElement(question.id);
+    if (!node || !element) return;
+    keepConversationAtBottomRef.current = false;
+    const top =
+      node.scrollTop +
+      element.getBoundingClientRect().top -
+      node.getBoundingClientRect().top -
+      18;
+    setActiveQuestionId(question.id);
+    node.scrollTo({
+      top: Math.max(0, top),
+      behavior:
+        typeof matchMedia === "function" &&
+        matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+    });
+  };
+
+  const openQuestionRail = () => {
+    if (questionRailCloseTimerRef.current) {
+      window.clearTimeout(questionRailCloseTimerRef.current);
+      questionRailCloseTimerRef.current = undefined;
+    }
+    setQuestionRailOpen(true);
+  };
+
+  const scheduleQuestionRailClose = () => {
+    if (questionRailCloseTimerRef.current) {
+      window.clearTimeout(questionRailCloseTimerRef.current);
+    }
+    questionRailCloseTimerRef.current = window.setTimeout(() => {
+      setQuestionRailOpen(false);
+      questionRailCloseTimerRef.current = undefined;
+    }, 220);
+  };
+
+  useEffect(
+    () => () => {
+      if (questionRailCloseTimerRef.current) {
+        window.clearTimeout(questionRailCloseTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!session.conversationId) {
+      setConversation(null);
+      setEvents([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .conversation(session.conversationId, session.repositoryId)
+      .then((detail) => {
+        if (cancelled) return;
+        setConversation(detail.conversation);
+        setEvents(
+          timelineToEvents(detail.conversation.id, detail.timeline),
+        );
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSubmitError(
+            error instanceof Error ? error.message : t("loadConversationError"),
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.conversationId, session.repositoryId]);
+
+  useEffect(() => {
+    const conversationId = conversation?.id ?? session.conversationId;
+    if (!conversationId) return;
+
+    let socket: WebSocket | null = null;
+    let retryTimer: number | undefined;
+    let disposed = false;
+    let connectionId = 0;
+
+    const connect = () => {
+      if (disposed) return;
+      const currentConnection = connectionId + 1;
+      connectionId = currentConnection;
+      let loadingTimeline = true;
+      let bufferedEvents: CanopyStudioEvent[] = [];
+      socket = new WebSocket(websocketUrl());
+      socket.onopen = () => {
+        void api
+          .conversation(conversationId, session.repositoryId)
+          .then((detail) => {
+            if (disposed || currentConnection !== connectionId) return;
+            loadingTimeline = false;
+            setEvents(
+              mergeEvents(
+                timelineToEvents(
+                  detail.conversation.id,
+                  detail.timeline,
+                ),
+                bufferedEvents,
+              ),
+            );
+            bufferedEvents = [];
+            setConversation(detail.conversation);
+          })
+          .catch(() => {
+            if (disposed || currentConnection !== connectionId) return;
+            loadingTimeline = false;
+            setEvents((current) => mergeEvents(current, bufferedEvents));
+            bufferedEvents = [];
+          });
+      };
+      socket.onmessage = (message) => {
+        const event = JSON.parse(message.data as string) as CanopyStudioEvent;
+        if (event.conversationId !== conversationId) return;
+        if (loadingTimeline) {
+          bufferedEvents.push(event);
+        } else {
+          setEvents((current) => mergeEvents(current, [event]));
+        }
+      };
+      socket.onclose = () => {
+        if (!disposed) retryTimer = window.setTimeout(connect, 1_500);
+      };
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      socket?.close();
+    };
+  }, [conversation?.id, session.conversationId, session.repositoryId]);
+
+  useEffect(() => {
+    if (mode !== "conversation") return;
+    const node = scrollRef.current;
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      if (keepConversationAtBottomRef.current) {
+        node.scrollTop = node.scrollHeight;
+        setShowScrollToBottom(false);
+      } else {
+        node.scrollTop = conversationScrollTopRef.current;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [events, mode, sending]);
+
+  const handleConversationScroll = () => {
+    const node = scrollRef.current;
+    if (!node) return;
+    conversationScrollTopRef.current = node.scrollTop;
+    const distanceFromBottom =
+      node.scrollHeight - node.scrollTop - node.clientHeight;
+    const atBottom = distanceFromBottom < 72;
+    keepConversationAtBottomRef.current = atBottom;
+    setShowScrollToBottom(!atBottom);
+    updateActiveQuestion();
+  };
+
+  useEffect(() => {
+    if (mode !== "conversation") {
+      setActiveQuestionId(null);
+      return;
+    }
+    const frame = requestAnimationFrame(updateActiveQuestion);
+    return () => cancelAnimationFrame(frame);
+  }, [events, mode, userQuestions.length]);
+
+  useEffect(() => {
+    if (!activeQuestionId) return;
+    const track = questionRailRef.current;
+    if (!track) return;
+    const activeMark = [
+      ...track.querySelectorAll<HTMLElement>("[data-question-id]"),
+    ].find((element) => element.dataset.questionId === activeQuestionId);
+    if (!activeMark) return;
+    if (activeMark.offsetTop < track.scrollTop + 8) {
+      track.scrollTop = Math.max(0, activeMark.offsetTop - 8);
+    } else if (
+      activeMark.offsetTop + activeMark.offsetHeight >
+      track.scrollTop + track.clientHeight - 8
+    ) {
+      track.scrollTop =
+        activeMark.offsetTop +
+        activeMark.offsetHeight -
+        track.clientHeight +
+        8;
+    }
+  }, [activeQuestionId]);
+
+  useEffect(() => {
+    if (!questionRailOpen || !activeQuestionId) return;
+    const list = questionMenuListRef.current;
+    if (!list) return;
+    const activeItem = [
+      ...list.querySelectorAll<HTMLElement>("[data-menu-question-id]"),
+    ].find((element) => element.dataset.menuQuestionId === activeQuestionId);
+    if (!activeItem) return;
+    if (activeItem.offsetTop < list.scrollTop) {
+      list.scrollTop = activeItem.offsetTop;
+    } else if (
+      activeItem.offsetTop + activeItem.offsetHeight >
+      list.scrollTop + list.clientHeight
+    ) {
+      list.scrollTop =
+        activeItem.offsetTop +
+        activeItem.offsetHeight -
+        list.clientHeight;
+    }
+  }, [activeQuestionId, questionRailOpen]);
+
+  const scrollToLatest = () => {
+    const node = scrollRef.current;
+    if (!node) return;
+    keepConversationAtBottomRef.current = true;
+    setShowScrollToBottom(false);
+    node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    const textarea = composerRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    const nextHeight = Math.min(
+      textarea.scrollHeight,
+      COMPOSER_MAX_HEIGHT,
+    );
+    textarea.style.height = `${Math.max(34, nextHeight)}px`;
+    textarea.style.overflowY =
+      textarea.scrollHeight > COMPOSER_MAX_HEIGHT ? "auto" : "hidden";
+  }, [input]);
+
+  useEffect(
+    () => () => {
+      speechRef.current?.cancel();
+      speechRef.current = null;
+    },
+    [],
+  );
+
+  const view = useMemo(
+    () => buildConversationView(events, t),
+    [events, t],
+  );
+  const activeTurnId = view.activeTurnId;
+  const running = Boolean(activeTurnId);
+
+  const sendText = async (
+    text: string,
+    restoreOnError: boolean,
+    context?: {
+      merge?: { repositoryId: string; targetBranch: string };
+      gitAction?: {
+        type: "commit" | "merge";
+        repositoryId: string;
+      };
+    },
+  ) => {
+    if (!text || sending) return;
+    keepConversationAtBottomRef.current = true;
+    setShowScrollToBottom(false);
+    setSubmitError(null);
+    setSending(true);
+    try {
+      let target = conversation;
+      if (!target) {
+        target = await api.createConversation(
+          session.repositoryId,
+          session.worktree.path,
+        );
+        setConversation(target);
+        onConversationCreated(target);
+      }
+      await api.startTurn(target.id, text, context);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : t("sendError"));
+      if (restoreOnError) setInput(text);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const submit = async () => {
+    const text = input.trim();
+    if (!text || sending) return;
+    setInput("");
+    onModeChange("conversation");
+    if (running) {
+      if (!conversation || !activeTurnId) {
+        setInput(text);
+        setSubmitError(t("steeringUnavailable"));
+        return;
+      }
+      keepConversationAtBottomRef.current = true;
+      setShowScrollToBottom(false);
+      setSubmitError(null);
+      setSending(true);
+      try {
+        await api.steerTurn(conversation.id, activeTurnId, text);
+      } catch (error) {
+        setInput(text);
+        setSubmitError(
+          error instanceof Error ? error.message : t("steeringUnavailable"),
+        );
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+    await sendText(text, true);
+  };
+
+  const requestMerge = (targetBranch: string) => {
+    setMergeOpen(false);
+    onModeChange("conversation");
+    void sendText(
+      t("mergeAgentPrompt", {
+        source: branchLabel(session.worktree),
+        target: targetBranch,
+        worktree: session.worktree.path,
+      }),
+      false,
+      {
+        merge: {
+          repositoryId: session.repositoryId,
+          targetBranch,
+        },
+        gitAction: {
+          type: "merge",
+          repositoryId: session.repositoryId,
+        },
+      },
+    );
+  };
+
+  const requestCommit = (files: string[], instruction: string) => {
+    setCommitOpen(false);
+    onModeChange("conversation");
+    void sendText(
+      t("commitAgentPrompt", {
+        branch: branchLabel(session.worktree),
+        worktree: session.worktree.path,
+        files: files.map((file) => `- \`${file}\``).join("\n"),
+        instruction:
+          instruction.trim() || t("commitAgentNoExtraInstruction"),
+      }),
+      false,
+      {
+        gitAction: {
+          type: "commit",
+          repositoryId: session.repositoryId,
+        },
+      },
+    );
+  };
+
+  const insertVoiceText = (text: string) => {
+    const transcript = text.trim();
+    if (!transcript) return;
+    const textarea = composerRef.current;
+    setInput((current) => {
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? start;
+      const prefix =
+        start > 0 && !/\s/.test(current[start - 1] ?? "") ? " " : "";
+      const suffix =
+        end < current.length && !/\s/.test(current[end] ?? "") ? " " : "";
+      const inserted = `${prefix}${transcript}${suffix}`;
+      requestAnimationFrame(() => {
+        const nextPosition = start + inserted.length;
+        if (textarea) {
+          textarea.focus();
+          textarea.selectionStart = nextPosition;
+          textarea.selectionEnd = nextPosition;
+        }
+      });
+      return `${current.slice(0, start)}${inserted}${current.slice(end)}`;
+    });
+  };
+
+  const voiceErrorMessage = (error: unknown) => {
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("SECURE_CONTEXT_REQUIRED")) {
+      return t("voiceHttpsRequired");
+    }
+    if (
+      message.includes("NotAllowedError") ||
+      message.includes("Permission")
+    ) {
+      return t("voicePermissionDenied");
+    }
+    if (
+      message.includes("not configured") ||
+      message.includes("Speech recognition is not configured")
+    ) {
+      return t("voiceNotConfigured");
+    }
+    return message || t("voiceError");
+  };
+
+  const startVoiceInput = async () => {
+    if (voiceStatus !== "idle") return;
+    setVoiceError(null);
+    setVoicePartial("");
+    if (!window.isSecureContext) {
+      setVoiceError(t("voiceHttpsRequired"));
+      return;
+    }
+    setVoiceStatus("connecting");
+    try {
+      const credentials = await api.speechCredentials();
+      const speech = new AliyunRealtimeSpeech(credentials, {
+        onPartial: setVoicePartial,
+        onFinal: setVoicePartial,
+        onError: (error) => {
+          speechRef.current?.cancel();
+          speechRef.current = null;
+          setVoicePartial("");
+          setVoiceStatus("idle");
+          setVoiceError(voiceErrorMessage(error));
+        },
+      });
+      speechRef.current = speech;
+      await speech.start();
+      setVoiceStatus("recording");
+    } catch (error) {
+      speechRef.current?.cancel();
+      speechRef.current = null;
+      setVoiceStatus("idle");
+      setVoiceError(voiceErrorMessage(error));
+    }
+  };
+
+  const stopVoiceInput = async () => {
+    const speech = speechRef.current;
+    if (!speech || voiceStatus !== "recording") return;
+    setVoiceStatus("stopping");
+    try {
+      const text = await speech.stop();
+      insertVoiceText(text);
+      setVoiceError(null);
+    } catch (error) {
+      setVoiceError(voiceErrorMessage(error));
+    } finally {
+      speechRef.current = null;
+      setVoicePartial("");
+      setVoiceStatus("idle");
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+
+    if (event.ctrlKey || event.shiftKey) {
+      event.preventDefault();
+      const textarea = event.currentTarget;
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      const nextValue =
+        textarea.value.slice(0, start) +
+        "\n" +
+        textarea.value.slice(end);
+      setInput(nextValue);
+      requestAnimationFrame(() => {
+        textarea.selectionStart = start + 1;
+        textarea.selectionEnd = start + 1;
+      });
+    } else {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  const interrupt = async () => {
+    if (!conversation || !activeTurnId) return;
+    try {
+      await api.interrupt(conversation.id, activeTurnId);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : t("stopError"));
+    }
+  };
+
+  const respondToApproval = async (
+    requestId: string,
+    decision: "accept" | "decline" | "cancel",
+  ) => {
+    if (!conversation) return;
+    try {
+      await api.respondApproval(conversation.id, requestId, decision);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : t("respondError"));
+    }
+  };
+
+  const requestNewConversation = async () => {
+    if (
+      (running || sending) &&
+      !window.confirm(t("newConversationWhileRunning"))
+    ) {
+      return;
+    }
+    setStartingNewConversation(true);
+    setSubmitError(null);
+    try {
+      await onNewConversation();
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("newConversationError"),
+      );
+    } finally {
+      setStartingNewConversation(false);
+    }
+  };
+
+  const selectHistoryConversation = async (
+    historyConversation: ConversationSummary,
+  ) => {
+    setConversationMenuOpen(false);
+    if (
+      historyConversation.id ===
+      (conversation?.id ?? session.conversationId)
+    ) {
+      return;
+    }
+    setSelectingConversationId(historyConversation.id);
+    setSubmitError(null);
+    try {
+      const state = await api.selectWorktreeConversation(
+        session.repositoryId,
+        session.worktree.path,
+        historyConversation.id,
+      );
+      if (state.conversation) {
+        onConversationSelected(state.conversation);
+      }
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("selectConversationError"),
+      );
+    } finally {
+      setSelectingConversationId(null);
+    }
+  };
+
+  const layoutOptions: Array<{
+    value: WorkspaceLayout;
+    label: string;
+  }> = [
+    { value: "single", label: t("layoutSingle") },
+    { value: "two", label: t("layoutTwo") },
+    { value: "three", label: t("layoutThree") },
+    { value: "quad", label: t("layoutQuad") },
+  ];
+
+  const renderLayoutIcon = (layout: WorkspaceLayout) => {
+    if (layout === "single") return <Square size={14} />;
+    if (layout === "two") return <Columns2 size={14} />;
+    if (layout === "three") return <Columns3 size={14} />;
+    return <Grid2X2 size={14} />;
+  };
+
+  return (
+    <div className="chat-page">
+      <div className="workspace-header">
+        <div className="workspace-identity">
+          <span className="workspace-repository">{session.repositoryName}</span>
+          <span className="workspace-separator">/</span>
+          <Folder size={14} />
+          <span>{worktreeLabel(session.worktree)}</span>
+          {session.worktree.dirty && (
+            <span className="changed-label">{t("changed")}</span>
+          )}
+          {mode === "git" && (
+            <span className="workspace-change-count" title={gitStatusTitle}>
+              {t("changedFilesCount", { count: changedFileCount })}
+            </span>
+          )}
+        </div>
+        <div className="workspace-tools">
+          {mode === "git" && (
+            <>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => void gitChanges.refetch()}
+                title={t("refreshChanges")}
+                aria-label={t("refreshChanges")}
+              >
+                <RefreshCw
+                  size={14}
+                  className={gitChanges.isFetching ? "spin" : undefined}
+                />
+              </button>
+              <button
+                type="button"
+                className="workspace-action-button"
+                disabled={running || sending || changedFileCount === 0}
+                onClick={() => setCommitOpen(true)}
+                title={
+                  running || sending
+                    ? t("gitActionUnavailableWhileRunning")
+                    : t("commitChangesTitle")
+                }
+              >
+                <ListChecks size={14} />
+                <span>{t("commitChanges")}</span>
+              </button>
+              <button
+                type="button"
+                className="workspace-action-button"
+                disabled={running || sending || session.worktree.detached}
+                onClick={() => setMergeOpen(true)}
+                title={
+                  running || sending
+                    ? t("mergeUnavailableWhileRunning")
+                    : t("mergeWorktreeTitle")
+                }
+              >
+                <GitMerge size={14} />
+                <span>{t("merge")}</span>
+              </button>
+            </>
+          )}
+          <button
+            className={`workspace-action-button workspace-mode-button ${
+              mode === "git" ? "workspace-mode-button-compact" : ""
+            }`}
+            onClick={() =>
+              onModeChange(mode === "git" ? "conversation" : "git")
+            }
+            aria-label={mode === "git" ? t("switchToConversation") : t("gitMode")}
+            title={mode === "git" ? t("switchToConversation") : t("gitMode")}
+          >
+            <span className="workspace-mode-icon">
+              {mode === "git" ? (
+                <MessageSquare size={14} strokeWidth={1.8} />
+              ) : (
+                <GitBranch size={14} strokeWidth={1.8} />
+              )}
+            </span>
+            {mode !== "git" && <span>{t("gitMode")}</span>}
+            {mode === "conversation" && changedFileCount > 0 && (
+              <span className="git-count-badge">{changedFileCount}</span>
+            )}
+          </button>
+          {mode === "conversation" && (
+            <div
+              className="workspace-conversation-control"
+              ref={conversationMenuRef}
+            >
+              <button
+                type="button"
+                className="workspace-action-button workspace-new-conversation-action"
+                disabled={startingNewConversation}
+                onClick={() => {
+                  setLayoutMenuOpen(false);
+                  setConversationMenuOpen((current) => !current);
+                }}
+                aria-label={t("conversationMenu")}
+                aria-haspopup="menu"
+                aria-expanded={conversationMenuOpen}
+                title={t("conversationMenu")}
+              >
+                <span className="workspace-mode-icon">
+                  {startingNewConversation ? (
+                    <LoaderCircle size={14} strokeWidth={1.8} className="spin" />
+                  ) : (
+                    <MessageSquare size={14} strokeWidth={1.8} />
+                  )}
+                </span>
+              </button>
+              {conversationMenuOpen && (
+                <div
+                  className="workspace-conversation-menu"
+                  role="menu"
+                  aria-label={t("conversationMenu")}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="workspace-conversation-menu-new"
+                    onClick={() => {
+                      setConversationMenuOpen(false);
+                      void requestNewConversation();
+                    }}
+                  >
+                    <Plus size={14} />
+                    <span>{t("newConversation")}</span>
+                  </button>
+                  <div
+                    className="workspace-conversation-menu-separator"
+                    role="separator"
+                  />
+                  <div className="workspace-conversation-menu-heading">
+                    {t("recentConversations")}
+                  </div>
+                  <div className="workspace-conversation-menu-list">
+                    {conversationHistory.isLoading ? (
+                      <div className="workspace-conversation-menu-status">
+                        <LoaderCircle size={14} className="spin" />
+                        {t("loading")}
+                      </div>
+                    ) : conversationHistory.data?.length ? (
+                      conversationHistory.data
+                        .slice(0, 20)
+                        .map((historyConversation) => {
+                          const active =
+                            historyConversation.id ===
+                            (conversation?.id ?? session.conversationId);
+                          return (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={`workspace-conversation-menu-item ${
+                                active
+                                  ? "workspace-conversation-menu-item-active"
+                                  : ""
+                              }`}
+                              key={historyConversation.id}
+                              aria-current={active ? "true" : undefined}
+                              disabled={
+                                selectingConversationId !== null &&
+                                selectingConversationId !==
+                                  historyConversation.id
+                              }
+                              onClick={() =>
+                                void selectHistoryConversation(
+                                  historyConversation,
+                                )
+                              }
+                            >
+                              <span className="workspace-conversation-menu-main">
+                                <strong>
+                                  {historyConversation.title ||
+                                    t("newConversation")}
+                                </strong>
+                                <span>
+                                  {formatDateTime(
+                                    historyConversation.updatedAt,
+                                  )}
+                                </span>
+                              </span>
+                              {selectingConversationId ===
+                                historyConversation.id && (
+                                <LoaderCircle
+                                  size={13}
+                                  className="spin"
+                                />
+                              )}
+                            </button>
+                          );
+                        })
+                    ) : (
+                      <div className="workspace-conversation-menu-status">
+                        {t("noConversationHistory")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {isDesktop && isFocused && (
+            <div className="workspace-layout-control" ref={layoutControlRef}>
+              <button
+                type="button"
+                className="workspace-action-button workspace-split-action"
+                onClick={() => {
+                  setConversationMenuOpen(false);
+                  setLayoutMenuOpen((current) => !current);
+                }}
+                aria-label={t("workspaceLayout")}
+                aria-haspopup="menu"
+                aria-expanded={layoutMenuOpen}
+                title={t("workspaceLayout")}
+              >
+                {workspaceLayout === "single" ? (
+                  <Columns2 size={14} />
+                ) : (
+                  renderLayoutIcon(workspaceLayout)
+                )}
+              </button>
+              {layoutMenuOpen && (
+                <div className="workspace-layout-menu" role="menu">
+                  {layoutOptions.map((option) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={workspaceLayout === option.value}
+                      className={`workspace-layout-option ${
+                        workspaceLayout === option.value
+                          ? "workspace-layout-option-active"
+                          : ""
+                      }`}
+                      key={option.value}
+                      onClick={() => {
+                        onLayoutChange(option.value);
+                        setLayoutMenuOpen(false);
+                      }}
+                    >
+                      {renderLayoutIcon(option.value)}
+                      <span>{option.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {isDesktop && workspaceLayout !== "single" && (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onClosePane}
+              aria-label={t("closePane")}
+              title={t("closePane")}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {mode === "git" ? (
+        <GitWorkspaceView
+          repositoryId={session.repositoryId}
+          worktree={session.worktree}
+          changes={gitChanges.data}
+          changesLoading={gitChanges.isLoading}
+          changesError={gitChanges.error}
+          selection={gitSelection}
+          onSelectionChange={setGitSelection}
+        />
+      ) : (
+        <div className="conversation-area">
+          <div className="conversation-transcript">
+            <div
+              className="conversation-scroll"
+              ref={scrollRef}
+              onScroll={handleConversationScroll}
+            >
+              <div
+                className={`conversation-column ${
+                  view.timeline.length === 0 && !running
+                    ? "conversation-column-empty"
+                    : ""
+                }`}
+              >
+          {view.timeline.length === 0 && !running && (
+            <div className="empty-conversation">
+              <div className="empty-icon">
+                <MessageSquare size={22} />
+              </div>
+              <h2>{t("startInWorktree")}</h2>
+            </div>
+          )}
+
+          {view.timeline.map((item) => (
+            <TimelineItemView item={item} key={item.id} />
+          ))}
+
+          {view.turnDiff && (
+            <details className="timeline-card diff-card">
+              <summary>
+                <FileDiff size={15} />
+                <span>{t("fileChanges")}</span>
+              </summary>
+              <pre>{view.turnDiff || t("noDiff")}</pre>
+            </details>
+          )}
+
+          {view.notices.map((notice) => (
+            <div
+              className={`timeline-notice notice-${notice.level}`}
+              key={notice.id}
+            >
+              <AlertCircle size={15} />
+              <span>{notice.message}</span>
+            </div>
+          ))}
+
+          {view.approvals.map((approval) => (
+            <div className="approval-card" key={approval.requestId}>
+              <div className="approval-title">
+                <AlertCircle size={17} />
+                {t("approvalTitle")}
+              </div>
+              <p>{approval.reason ?? t("approvalFallback")}</p>
+              {approval.command && (
+                <pre className="approval-command">{approval.command}</pre>
+              )}
+              {approval.cwd && <div className="approval-cwd">{approval.cwd}</div>}
+              <div className="approval-actions">
+                <button
+                  className="secondary-button"
+                  onClick={() => void respondToApproval(approval.requestId, "decline")}
+                >
+                  {t("decline")}
+                </button>
+                <button
+                  className="primary-button compact"
+                  onClick={() => void respondToApproval(approval.requestId, "accept")}
+                >
+                  {t("allowOnce")}
+                </button>
+              </div>
+            </div>
+          ))}
+
+            {running && !view.visibleActivity && (
+              <div className="thinking-row">
+                <LoaderCircle size={15} className="spin" />
+                {t("thinking")}
+              </div>
+            )}
+              </div>
+            </div>
+            {userQuestions.length >= 2 && (
+              <nav
+                className="question-rail"
+                aria-label={t("userQuestionNavigation")}
+                onPointerEnter={openQuestionRail}
+                onPointerLeave={scheduleQuestionRailClose}
+                onFocusCapture={openQuestionRail}
+                onBlurCapture={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    scheduleQuestionRailClose();
+                  }
+                }}
+              >
+                <div className="question-rail-track" ref={questionRailRef}>
+                  {userQuestions.map((question, index) => {
+                    const active = question.id === activeQuestionId;
+                    return (
+                      <button
+                        type="button"
+                        className={`question-rail-mark ${
+                          active ? "question-rail-mark-active" : ""
+                        }`}
+                        key={question.id}
+                        data-question-id={question.id}
+                        aria-current={active ? "location" : undefined}
+                        aria-label={t("jumpToQuestion", {
+                          number: index + 1,
+                        })}
+                        onClick={() => scrollToQuestion(question)}
+                      >
+                        <span />
+                      </button>
+                    );
+                  })}
+                </div>
+                {questionRailOpen && (
+                  <div
+                    className="question-rail-menu"
+                    aria-label={t("userQuestionNavigation")}
+                    onPointerEnter={openQuestionRail}
+                    onPointerLeave={scheduleQuestionRailClose}
+                  >
+                    <div className="question-rail-menu-heading">
+                      <span>{t("userQuestionNavigation")}</span>
+                      <span>{userQuestions.length}</span>
+                    </div>
+                    <div
+                      className="question-rail-menu-list"
+                      ref={questionMenuListRef}
+                    >
+                      {userQuestions.map((question, index) => {
+                        const active = question.id === activeQuestionId;
+                        return (
+                          <button
+                            type="button"
+                            className={`question-rail-menu-item ${
+                              active ? "question-rail-menu-item-active" : ""
+                            }`}
+                            key={question.id}
+                            data-menu-question-id={question.id}
+                            aria-current={active ? "location" : undefined}
+                            onClick={() => scrollToQuestion(question)}
+                          >
+                            <span className="question-rail-menu-number">
+                              {String(index + 1).padStart(2, "0")}
+                            </span>
+                            <span className="question-rail-menu-text">
+                              {question.text}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </nav>
+            )}
+          </div>
+          {showScrollToBottom && (
+            <button
+              type="button"
+              className="scroll-to-bottom-button"
+              onClick={scrollToLatest}
+              title={t("scrollToLatest")}
+              aria-label={t("scrollToLatest")}
+            >
+              <ChevronDown size={18} />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="composer-area">
+        <div className="composer-column">
+          {(voiceStatus !== "idle" || voiceError) && (
+            <div className={`voice-status voice-status-${voiceStatus}`}>
+              {voiceStatus === "connecting" && (
+                <LoaderCircle size={15} className="spin" />
+              )}
+              {voiceStatus === "recording" && <span className="voice-dot" />}
+              {voiceStatus === "stopping" && (
+                <LoaderCircle size={15} className="spin" />
+              )}
+              <div className="voice-status-copy">
+                <strong>
+                  {voiceStatus === "connecting"
+                    ? t("voiceConnecting")
+                    : voiceStatus === "recording"
+                      ? t("voiceListening")
+                      : voiceStatus === "stopping"
+                        ? t("voiceTranscribing")
+                        : t("voiceError")}
+                </strong>
+                {voicePartial && <span>{voicePartial}</span>}
+                {voiceError && <span>{voiceError}</span>}
+              </div>
+              {voiceStatus === "recording" && (
+                <button
+                  type="button"
+                  className="voice-cancel"
+                  onClick={() => {
+                    speechRef.current?.cancel();
+                    speechRef.current = null;
+                    setVoicePartial("");
+                    setVoiceStatus("idle");
+                  }}
+                >
+                  {t("cancel")}
+                </button>
+              )}
+            </div>
+          )}
+          {submitError && (
+            <div className="inline-error">
+              <AlertCircle size={15} />
+              {submitError}
+            </div>
+          )}
+          <div className="composer">
+            <textarea
+              ref={composerRef}
+              aria-label={t("messageAgent")}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={running ? t("steerIn") : t("askIn")}
+              rows={1}
+              disabled={sending}
+            />
+            <button
+              type="button"
+              className={`voice-button ${
+                voiceStatus === "recording" ? "voice-button-active" : ""
+              }`}
+              onClick={() => {
+                if (voiceStatus === "idle") void startVoiceInput();
+                else if (voiceStatus === "recording") void stopVoiceInput();
+              }}
+              disabled={
+                voiceStatus === "connecting" || voiceStatus === "stopping"
+              }
+              title={
+                voiceStatus === "recording"
+                  ? t("stopVoiceInput")
+                  : t("startVoiceInput")
+              }
+              aria-label={
+                voiceStatus === "recording"
+                  ? t("stopVoiceInput")
+                  : t("startVoiceInput")
+              }
+            >
+              {voiceStatus === "connecting" || voiceStatus === "stopping" ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : voiceStatus === "recording" ? (
+                <Square size={13} fill="currentColor" />
+              ) : (
+                <Mic size={17} />
+              )}
+            </button>
+            <button
+              className="send-button"
+              onClick={() => void submit()}
+              disabled={!input.trim() || sending}
+              title={running ? t("steerMessage") : t("sendMessage")}
+              aria-label={running ? t("steerMessage") : t("sendMessage")}
+            >
+              {sending ? (
+                <LoaderCircle size={17} className="spin" />
+              ) : (
+                <ArrowUp size={18} />
+              )}
+            </button>
+            {running && (
+              <button
+                type="button"
+                className="run-stop-button"
+                onClick={() => void interrupt()}
+                title={t("stopConversation")}
+                aria-label={t("stopConversation")}
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {mergeOpen && (
+        <MergeWorktreeDialog
+          repositoryId={session.repositoryId}
+          repositoryName={session.repositoryName}
+          worktree={session.worktree}
+          onClose={() => setMergeOpen(false)}
+          onConfirm={requestMerge}
+        />
+      )}
+      {commitOpen && (
+        <CommitChangesDialog
+          changes={gitChanges.data}
+          changesLoading={gitChanges.isLoading}
+          changesError={gitChanges.error}
+          busy={running || sending}
+          onClose={() => setCommitOpen(false)}
+          onConfirm={requestCommit}
+        />
+      )}
+    </div>
+  );
+}
+
+interface PendingApproval {
+  requestId: string;
+  command?: string;
+  cwd?: string;
+  reason?: string;
+}
+
+interface TimelineNotice {
+  id: string;
+  level: "warning" | "error";
+  message: string;
+}
+
+function buildConversationView(
+  events: CanopyStudioEvent[],
+  t: ReturnType<typeof useI18n>["t"],
+) {
+  const items = new Map<string, TimelineItem>();
+  const order: string[] = [];
+  const approvals = new Map<string, PendingApproval>();
+  const notices = new Map<string, TimelineNotice>();
+  let activeTurnId: string | null = null;
+  let turnDiff: string | null = null;
+
+  const upsert = (item: TimelineItem) => {
+    if (!items.has(item.id)) order.push(item.id);
+    items.set(item.id, item);
+  };
+
+  const ensureItem = (
+    itemId: string,
+    turnId: string,
+    timestamp: string,
+  ): TimelineItem => {
+    const existing = items.get(itemId);
+    if (existing) return existing;
+    const item: TimelineItem = {
+      id: itemId,
+      turnId,
+      type: "activity",
+      label: "Agent",
+      startedAt: timestamp,
+      status: "inProgress",
+    };
+    upsert(item);
+    return item;
+  };
+
+  for (const event of events) {
+    if (event.type === "timeline.item") {
+      upsert(event.payload.item);
+    }
+    if (event.type === "timeline.delta") {
+      const item = ensureItem(
+        event.payload.itemId,
+        event.payload.turnId,
+        event.timestamp,
+      );
+      if (event.payload.kind === "agentMessage") {
+        items.set(item.id, {
+          ...item,
+          type: "agentMessage",
+          text: `${item.type === "agentMessage" ? item.text : ""}${event.payload.delta}`,
+          status: "inProgress",
+        });
+      } else if (event.payload.kind === "commandOutput") {
+        items.set(item.id, {
+          ...item,
+          type: "commandExecution",
+          command: item.type === "commandExecution" ? item.command : "",
+          cwd: item.type === "commandExecution" ? item.cwd : "",
+          output: `${item.type === "commandExecution" ? item.output : ""}${event.payload.delta}`,
+          exitCode: item.type === "commandExecution" ? item.exitCode : null,
+          durationMs: item.type === "commandExecution" ? item.durationMs : null,
+          status: "inProgress",
+        });
+      } else if (event.payload.kind === "plan") {
+        items.set(item.id, {
+          ...item,
+          type: "plan",
+          text: `${item.type === "plan" ? item.text : ""}${event.payload.delta}`,
+          status: "inProgress",
+        });
+      } else if (
+        event.payload.kind === "reasoningSummary" ||
+        event.payload.kind === "reasoningContent"
+      ) {
+        const reasoning =
+          item.type === "reasoning"
+            ? item
+            : {
+                ...item,
+                type: "reasoning" as const,
+                summary: "",
+                content: "",
+                status: "inProgress",
+              };
+        items.set(item.id, {
+          ...reasoning,
+          summary:
+            reasoning.summary +
+            (event.payload.kind === "reasoningSummary"
+              ? event.payload.delta
+              : ""),
+          content:
+            reasoning.content +
+            (event.payload.kind === "reasoningContent"
+              ? event.payload.delta
+              : ""),
+        });
+      } else if (event.payload.kind === "toolProgress") {
+        items.set(item.id, {
+          ...item,
+          type: "activity",
+          label: item.type === "activity" ? item.label : "Tool",
+          detail: event.payload.delta,
+          status: "inProgress",
+        });
+      }
+    }
+    if (event.type === "timeline.fileChanges") {
+      const item = ensureItem(
+        event.payload.itemId,
+        event.payload.turnId,
+        event.timestamp,
+      );
+      items.set(item.id, {
+        ...item,
+        type: "fileChange",
+        changes: event.payload.changes,
+        status: "inProgress",
+      });
+    }
+    if (event.type === "timeline.plan") {
+      upsert({
+        id: `turn-plan:${event.payload.turnId}`,
+        turnId: event.payload.turnId,
+        type: "plan",
+        text: event.payload.text,
+        startedAt: event.timestamp,
+        status: "inProgress",
+      });
+    }
+    if (event.type === "timeline.progress") {
+      const item = ensureItem(
+        event.payload.itemId,
+        event.payload.turnId,
+        event.timestamp,
+      );
+      if (item.type === "toolCall") {
+        items.set(item.id, {
+          ...item,
+          detail: event.payload.message,
+          status: "inProgress",
+        });
+      } else if (item.type === "activity") {
+        items.set(item.id, {
+          ...item,
+          detail: event.payload.message,
+          status: "inProgress",
+        });
+      }
+    }
+    if (event.type === "turn.started") {
+      activeTurnId = event.payload.turnId;
+    }
+    if (event.type === "turn.completed") {
+      if (activeTurnId === event.payload.turnId) activeTurnId = null;
+      for (const [id, item] of items) {
+        if (item.turnId === event.payload.turnId && item.status === "inProgress") {
+          items.set(id, {
+            ...item,
+            status:
+              event.payload.status === "failed"
+                ? "failed"
+                : event.payload.status === "interrupted"
+                  ? "interrupted"
+                  : "completed",
+            completedAt: event.timestamp,
+          });
+        }
+      }
+      if (event.payload.error) {
+        notices.set(`turn-error:${event.payload.turnId}`, {
+          id: `turn-error:${event.payload.turnId}`,
+          level: "error",
+          message: event.payload.error,
+        });
+      }
+    }
+    if (event.type === "turn.diff") turnDiff = event.payload.diff;
+    if (event.type === "approval.requested") {
+      approvals.set(event.payload.requestId, event.payload);
+    }
+    if (event.type === "approval.resolved") {
+      approvals.delete(event.payload.requestId);
+    }
+    if (event.type === "error") {
+      notices.set(`error:${event.seq}`, {
+        id: `error:${event.seq}`,
+        level: "error",
+        message: event.payload.message,
+      });
+    }
+    if (event.type === "warning") {
+      notices.set(`warning:${event.seq}`, {
+        id: `warning:${event.seq}`,
+        level: "warning",
+        message: event.payload.message,
+      });
+    }
+  }
+
+  const timeline = order
+    .map((id) => items.get(id))
+    .filter((item): item is TimelineItem => Boolean(item));
+  const visibleActivity = timeline.some(
+    (item) =>
+      item.status === "inProgress" &&
+      ["agentMessage", "reasoning", "commandExecution", "toolCall", "plan"].includes(
+        item.type,
+      ),
+  );
+
+  return {
+    timeline,
+    approvals: [...approvals.values()],
+    notices: [...notices.values()],
+    activeTurnId,
+    turnDiff,
+    visibleActivity,
+  };
+}
+
+function statusLabel(
+  status: string,
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (status === "inProgress") return t("inProgress");
+  if (status === "completed") return t("completed");
+  if (status === "failed") return t("failed");
+  if (status === "declined") return t("declined");
+  if (status === "interrupted") return t("interrupted");
+  return status;
+}
+
+function activityLabel(
+  label: string,
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (label === "Review started") return t("reviewStarted");
+  if (label === "Review completed") return t("reviewCompleted");
+  if (label === "Context compacted") return t("contextCompacted");
+  if (label === "Viewed image") return t("viewedImage");
+  if (label === "Generated image") return t("generatedImage");
+  if (label.startsWith("Sub-agent:")) return t("subAgent");
+  return label;
+}
+
+function TimelineItemView({ item }: { item: TimelineItem }) {
+  const { t } = useI18n();
+
+  if (item.type === "userMessage") {
+    return (
+      <article
+        className="message message-user"
+        id={`question-${item.id}`}
+        data-timeline-id={item.id}
+      >
+        <div className="message-avatar"><span>{t("you")}</span></div>
+        <div className="message-body">
+          <div className="message-role">{t("you")}</div>
+          <div className="user-message">{item.text}</div>
+        </div>
+      </article>
+    );
+  }
+
+  if (item.type === "agentMessage") {
+    return (
+      <article className="message message-assistant">
+        <div className="message-avatar">
+          <div className="mini-parallel-mark"><ParallelMark /></div>
+        </div>
+        <div className="message-body">
+          <div className="message-role">{t("canopyStudio")}</div>
+          <div className="markdown">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              {item.text}
+            </ReactMarkdown>
+          </div>
+          {item.status === "inProgress" && (
+            <span className="stream-caret" aria-label={t("running")} />
+          )}
+        </div>
+      </article>
+    );
+  }
+
+  if (item.type === "reasoning") {
+    return (
+      <details className="timeline-card reasoning-card">
+        <summary>
+          <Brain size={15} />
+          <span>{t("reasoning")}</span>
+          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+          <ChevronDown size={14} className="summary-chevron" />
+        </summary>
+        {item.summary && <pre>{item.summary}</pre>}
+        {item.content && (
+          <>
+            <div className="timeline-subtitle">{t("reasoningDetails")}</div>
+            <pre>{item.content}</pre>
+          </>
+        )}
+      </details>
+    );
+  }
+
+  if (item.type === "plan") {
+    return (
+      <details className="timeline-card plan-card" open>
+        <summary>
+          <ListChecks size={15} />
+          <span>{t("plan")}</span>
+          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+        </summary>
+        <div className="markdown compact-markdown">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            {item.text}
+          </ReactMarkdown>
+        </div>
+      </details>
+    );
+  }
+
+  if (item.type === "commandExecution") {
+    return (
+      <details className="timeline-card command-card">
+        <summary>
+          <Terminal size={15} />
+          <span className="tool-title">{item.command || t("command")}</span>
+          <span className={`timeline-status status-${item.status}`}>
+            {statusLabel(item.status, t)}
+          </span>
+          <ChevronDown size={14} className="summary-chevron" />
+        </summary>
+        <div className="command-meta">
+          <code>{item.cwd}</code>
+          {item.exitCode !== null && (
+            <span>{t("exitCode")}: {item.exitCode}</span>
+          )}
+          {item.durationMs !== null && (
+            <span>{t("duration")}: {item.durationMs} ms</span>
+          )}
+        </div>
+        <div className="timeline-subtitle">{t("output")}</div>
+        <pre className="command-output">{item.output || t("noOutput")}</pre>
+      </details>
+    );
+  }
+
+  if (item.type === "fileChange") {
+    return (
+      <details className="timeline-card file-card">
+        <summary>
+          <FileDiff size={15} />
+          <span>{t("fileChanges")}</span>
+          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+          <ChevronDown size={14} className="summary-chevron" />
+        </summary>
+        {item.changes.map((change) => (
+          <div className="file-diff" key={`${change.path}:${change.kind}`}>
+            <div className="file-diff-title">
+              <span>{change.path}</span>
+              <span>{change.kind}</span>
+            </div>
+            <pre>{change.diff || t("noDiff")}</pre>
+          </div>
+        ))}
+      </details>
+    );
+  }
+
+  if (item.type === "toolCall") {
+    return (
+      <details className="timeline-card tool-card">
+        <summary>
+          <Wrench size={15} />
+          <span className="tool-title">{item.name}</span>
+          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+          <ChevronDown size={14} className="summary-chevron" />
+        </summary>
+        <p>{item.detail}</p>
+        {item.arguments && (
+          <>
+            <div className="timeline-subtitle">{t("arguments")}</div>
+            <pre>{item.arguments}</pre>
+          </>
+        )}
+        {item.result && (
+          <>
+            <div className="timeline-subtitle">{t("output")}</div>
+            <pre>{item.result}</pre>
+          </>
+        )}
+      </details>
+    );
+  }
+
+  if (item.type === "webSearch") {
+    return (
+      <details className="timeline-card tool-card">
+        <summary>
+          <Globe2 size={15} />
+          <span>{t("webSearch")}</span>
+          <ChevronDown size={14} className="summary-chevron" />
+        </summary>
+        <pre>{item.detail}</pre>
+      </details>
+    );
+  }
+
+  return (
+    <details className="timeline-card activity-card">
+      <summary>
+        <Circle size={8} fill="currentColor" />
+        <span>{item.label ? activityLabel(item.label, t) : t("activity")}</span>
+        <span className="timeline-status">{statusLabel(item.status, t)}</span>
+        <ChevronDown size={14} className="summary-chevron" />
+      </summary>
+      {item.detail && <pre>{item.detail}</pre>}
+    </details>
+  );
+}
+
+interface ChangeSelection {
+  filePath: string;
+  scope: "staged" | "unstaged" | "untracked";
+}
+
+function changeSelections(changes: GitChangesSummary): ChangeSelection[] {
+  const entries: ChangeSelection[] = [];
+  for (const file of changes.files) {
+    if (file.untracked) {
+      entries.push({ filePath: file.path, scope: "untracked" });
+      continue;
+    }
+    if (file.staged) {
+      entries.push({ filePath: file.path, scope: "staged" });
+    }
+    if (file.worktreeStatus !== ".") {
+      entries.push({ filePath: file.path, scope: "unstaged" });
+    }
+  }
+  return entries;
+}
+
+function GitWorkspaceView({
+  repositoryId,
+  worktree,
+  changes,
+  changesLoading,
+  changesError,
+  selection,
+  onSelectionChange,
+}: {
+  repositoryId: string;
+  worktree: WorktreeSummary;
+  changes: GitChangesSummary | undefined;
+  changesLoading: boolean;
+  changesError: Error | null;
+  selection: ChangeSelection | null;
+  onSelectionChange: (selection: ChangeSelection | null) => void;
+}) {
+  const { t } = useI18n();
+  const entries = changes ? changeSelections(changes) : [];
+
+  useEffect(() => {
+    if (!entries.length) {
+      if (selection) onSelectionChange(null);
+      return;
+    }
+    if (
+      !selection ||
+      !entries.some(
+        (entry) =>
+          entry.filePath === selection.filePath &&
+          entry.scope === selection.scope,
+      )
+    ) {
+      onSelectionChange(entries[0]);
+    }
+  }, [entries, onSelectionChange, selection]);
+
+  const diff = useQuery({
+    queryKey: [
+      "git-diff",
+      repositoryId,
+      worktree.path,
+      selection?.filePath,
+      selection?.scope,
+    ],
+    queryFn: () =>
+      api.gitDiff(
+        repositoryId,
+        worktree.path,
+        selection!.filePath,
+        selection!.scope,
+      ),
+    enabled: Boolean(selection),
+  });
+
+  return (
+    <section className="git-workspace">
+      <div className="git-workspace-body">
+        <aside className="git-file-pane">
+          <div className="git-file-list">
+            {changesLoading ? (
+              <div className="dialog-loading">
+                <LoaderCircle size={15} className="spin" />
+                {t("loading")}
+              </div>
+            ) : changesError ? (
+              <div className="inline-error">{changesError.message}</div>
+            ) : entries.length === 0 ? (
+              <div className="git-file-empty">{t("noWorktreeChanges")}</div>
+            ) : (
+              entries.map((entry) => (
+                <button
+                  type="button"
+                  key={`${entry.scope}:${entry.filePath}`}
+                  className={`change-file ${
+                    selection?.filePath === entry.filePath &&
+                    selection.scope === entry.scope
+                      ? "change-file-active"
+                      : ""
+                  }`}
+                  onClick={() => onSelectionChange(entry)}
+                  title={entry.filePath}
+                >
+                  <span className="change-file-path">{entry.filePath}</span>
+                  <span className={`change-scope scope-${entry.scope}`}>
+                    {t(entry.scope)}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
+
+        <div className="diff-panel git-diff-pane">
+          {!selection ? (
+            <div className="dialog-empty git-diff-empty">
+              {changesLoading ? t("loading") : t("selectChangedFile")}
+            </div>
+          ) : (
+            <>
+              <div className="diff-file-header">
+                <span>{selection.filePath}</span>
+                <span className={`change-scope scope-${selection.scope}`}>
+                  {t(selection.scope)}
+                </span>
+              </div>
+              {diff.isLoading ? (
+                <div className="dialog-loading git-diff-empty">
+                  <LoaderCircle size={16} className="spin" />
+                  {t("loading")}
+                </div>
+              ) : diff.error ? (
+                <div className="inline-error">{diff.error.message}</div>
+              ) : (
+                <DiffView diff={diff.data?.diff ?? ""} />
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CommitChangesDialog({
+  changes,
+  changesLoading,
+  changesError,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  changes: GitChangesSummary | undefined;
+  changesLoading: boolean;
+  changesError: Error | null;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (files: string[], instruction: string) => void;
+}) {
+  const { t } = useI18n();
+  const files = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          (changes?.files ?? []).map((file) => [file.path, file]),
+        ).values(),
+      ),
+    [changes?.files],
+  );
+  const initialized = useRef(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [instruction, setInstruction] = useState("");
+
+  useEffect(() => {
+    if (initialized.current || files.length === 0) return;
+    initialized.current = true;
+    setSelected(new Set(files.map((file) => file.path)));
+  }, [files]);
+
+  const toggleFile = (filePath: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      return next;
+    });
+  };
+
+  return (
+    <Modal title={t("commitChangesTitle")} onClose={onClose}>
+      <p className="modal-copy">{t("commitChangesDescription")}</p>
+      <div className="commit-file-heading">
+        <span>{t("selectCommitFiles")}</span>
+        <span>
+          {selected.size}/{files.length}
+        </span>
+      </div>
+      <div className="commit-file-list">
+        {changesLoading ? (
+          <div className="dialog-loading">
+            <LoaderCircle size={15} className="spin" />
+            {t("loading")}
+          </div>
+        ) : changesError ? (
+          <div className="inline-error">{changesError.message}</div>
+        ) : files.length === 0 ? (
+          <div className="dialog-empty">{t("noWorktreeChanges")}</div>
+        ) : (
+          files.map((file) => (
+            <label className="commit-file-option" key={file.path}>
+              <input
+                type="checkbox"
+                checked={selected.has(file.path)}
+                onChange={() => toggleFile(file.path)}
+              />
+              <span className="commit-file-path" title={file.path}>
+                {file.path}
+              </span>
+              <span
+                className={`change-scope ${
+                  file.untracked
+                    ? "scope-untracked"
+                    : file.staged
+                      ? "scope-staged"
+                      : "scope-unstaged"
+                }`}
+              >
+                {
+                  t(
+                    file.untracked
+                      ? "untracked"
+                      : file.staged
+                        ? "staged"
+                        : "unstaged",
+                  )
+                }
+              </span>
+            </label>
+          ))
+        )}
+      </div>
+      <label className="field-label" htmlFor="commit-instruction">
+        {t("commitInstruction")}
+      </label>
+      <textarea
+        id="commit-instruction"
+        className="text-field commit-instruction"
+        value={instruction}
+        onChange={(event) => setInstruction(event.target.value)}
+        placeholder={t("commitInstructionPlaceholder")}
+        rows={3}
+      />
+      {busy && (
+        <div className="inline-error">{t("gitActionUnavailableWhileRunning")}</div>
+      )}
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={busy || selected.size === 0}
+          onClick={() => onConfirm([...selected], instruction)}
+        >
+          {t("commitNow")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+interface DiffLine {
+  oldLine: number | null;
+  newLine: number | null;
+  marker: string;
+  text: string;
+  kind: "context" | "added" | "removed" | "hunk" | "meta";
+}
+
+function DiffView({ diff }: { diff: string }) {
+  const { t } = useI18n();
+  const lines = useMemo<DiffLine[]>(() => {
+    if (!diff) return [];
+    let oldLine = 0;
+    let newLine = 0;
+    return diff.replace(/\r\n/g, "\n").split("\n").map((line) => {
+      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hunk) {
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+        return {
+          oldLine: null,
+          newLine: null,
+          marker: "",
+          text: line,
+          kind: "hunk",
+        };
+      }
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        const result = {
+          oldLine: null,
+          newLine,
+          marker: "+",
+          text: line.slice(1),
+          kind: "added" as const,
+        };
+        newLine += 1;
+        return result;
+      }
+      if (line.startsWith("-") && !line.startsWith("---")) {
+        const result = {
+          oldLine,
+          newLine: null,
+          marker: "-",
+          text: line.slice(1),
+          kind: "removed" as const,
+        };
+        oldLine += 1;
+        return result;
+      }
+      if (line.startsWith(" ")) {
+        const result = {
+          oldLine,
+          newLine,
+          marker: " ",
+          text: line.slice(1),
+          kind: "context" as const,
+        };
+        oldLine += 1;
+        newLine += 1;
+        return result;
+      }
+      return {
+        oldLine: null,
+        newLine: null,
+        marker: "",
+        text: line,
+        kind: "meta" as const,
+      };
+    });
+  }, [diff]);
+
+  if (!lines.length) {
+    return <div className="dialog-empty">{t("noDiff")}</div>;
+  }
+
+  return (
+    <div className="diff-view">
+      {lines.map((line, index) => (
+        <div
+          className={`diff-line diff-${line.kind}`}
+          key={`${index}:${line.text}`}
+        >
+          <span className="diff-line-number">
+            {line.oldLine ?? ""}
+          </span>
+          <span className="diff-line-number">
+            {line.newLine ?? ""}
+          </span>
+          <span className="diff-marker">{line.marker}</span>
+          <span className="diff-text">{line.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MergeWorktreeDialog({
+  repositoryId,
+  repositoryName,
+  worktree,
+  onClose,
+  onConfirm,
+}: {
+  repositoryId: string;
+  repositoryName: string;
+  worktree: WorktreeSummary;
+  onClose: () => void;
+  onConfirm: (targetBranch: string) => void;
+}) {
+  const { t } = useI18n();
+  const [targetBranch, setTargetBranch] = useState("");
+  const branches = useQuery({
+    queryKey: ["repository-branches", repositoryId],
+    queryFn: () => api.branches(repositoryId),
+  });
+  const candidates =
+    branches.data?.branches.filter(
+      (branch) => branch !== worktree.branchName,
+    ) ?? [];
+
+  useEffect(() => {
+    if (targetBranch || !branches.data) return;
+    const preferred =
+      branches.data.currentBranch &&
+      branches.data.currentBranch !== worktree.branchName
+        ? branches.data.currentBranch
+        : candidates[0];
+    if (preferred) setTargetBranch(preferred);
+  }, [branches.data, candidates, targetBranch, worktree.branchName]);
+
+  return (
+    <Modal
+      title={t("mergeWorktreeTitle")}
+      onClose={onClose}
+      wide={false}
+    >
+      <p className="modal-copy">{t("mergeDescription")}</p>
+      <div className="merge-row">
+        <span>{t("sourceBranch")}</span>
+        <code title={worktree.branchName}>{worktreeLabel(worktree)}</code>
+      </div>
+      <div className="merge-row">
+        <span>{t("project")}</span>
+        <span>{repositoryName}</span>
+      </div>
+      <label className="field-label" htmlFor="merge-target">
+        {t("targetBranch")}
+      </label>
+      <select
+        id="merge-target"
+        className="text-field"
+        value={targetBranch}
+        onChange={(event) => {
+          setTargetBranch(event.target.value);
+        }}
+        disabled={branches.isLoading || candidates.length === 0}
+      >
+        {candidates.map((branch) => (
+          <option key={branch} value={branch}>
+            {branch}
+          </option>
+        ))}
+      </select>
+      <div className="field-hint">{t("mergeOnlyCommitted")}</div>
+
+      {worktree.detached ? (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {t("detachedCannotMerge")}
+        </div>
+      ) : null}
+      {branches.error && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {branches.error.message}
+        </div>
+      )}
+
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={
+            Boolean(worktree.detached) ||
+            !targetBranch ||
+            branches.isLoading
+          }
+          onClick={() => onConfirm(targetBranch)}
+        >
+          {t("mergeNow")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function Modal({
+  title,
+  children,
+  onClose,
+  wide = false,
+  panelClassName = "",
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  wide?: boolean;
+  panelClassName?: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        className={`modal ${wide ? "modal-wide" : ""} ${panelClassName}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="modal-heading">
+          <h2>{title}</h2>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            title={t("close")}
+            aria-label={t("close")}
+          >
+            <X size={18} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ImportRepositoryDialog({
+  onClose,
+  onImported,
+}: {
+  onClose: () => void;
+  onImported: () => void;
+}) {
+  const { t } = useI18n();
+  const [path, setPath] = useState("");
+  const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
+  const mutation = useMutation({
+    mutationFn: api.importRepository,
+    onSuccess: onImported,
+  });
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (path.trim()) mutation.mutate(path.trim());
+  };
+
+  return (
+    <>
+      <Modal title={t("addRepositoryTitle")} onClose={onClose}>
+        <form onSubmit={submit}>
+          <p className="modal-copy">{t("addRepositoryDescription")}</p>
+          <label className="field-label" htmlFor="repository-path">
+            {t("repositoryPath")}
+          </label>
+          <div className="path-input-row">
+            <input
+              id="repository-path"
+              autoFocus
+              className="text-field"
+              value={path}
+              onChange={(event) => setPath(event.target.value)}
+              placeholder="D:\git\your-project"
+            />
+            <button
+              type="button"
+              className="secondary-button folder-picker"
+              onClick={() => {
+                mutation.reset();
+                setDirectoryPickerOpen(true);
+              }}
+            >
+              <FolderSearch size={14} />
+              {t("browseDirectory")}
+            </button>
+          </div>
+          {mutation.error && (
+            <div className="inline-error">
+              <AlertCircle size={15} />
+              {mutation.error.message}
+            </div>
+          )}
+          <div className="modal-actions">
+            <button type="button" className="secondary-button" onClick={onClose}>
+              {t("cancel")}
+            </button>
+            <button
+              className="primary-button compact"
+              disabled={!path.trim() || mutation.isPending}
+            >
+              {mutation.isPending && <LoaderCircle size={15} className="spin" />}
+              {t("addRepository")}
+            </button>
+          </div>
+        </form>
+      </Modal>
+      {directoryPickerOpen && (
+        <DirectoryPickerDialog
+          initialPath={path.trim()}
+          onClose={() => setDirectoryPickerOpen(false)}
+          onSelect={(selectedPath) => {
+            setPath(selectedPath);
+            setDirectoryPickerOpen(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function DirectoryPickerDialog({
+  initialPath,
+  onClose,
+  onSelect,
+}: {
+  initialPath: string;
+  onClose: () => void;
+  onSelect: (path: string) => void;
+}) {
+  const { t } = useI18n();
+  const [currentPath, setCurrentPath] = useState(initialPath);
+  const [showHidden, setShowHidden] = useState(false);
+  const roots = useQuery({
+    queryKey: ["system-directory-roots"],
+    queryFn: api.directoryRoots,
+  });
+  const listing = useQuery({
+    queryKey: ["system-directories", currentPath],
+    queryFn: () => api.directories(currentPath || undefined),
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!currentPath && listing.data?.path) {
+      setCurrentPath(listing.data.path);
+    }
+  }, [currentPath, listing.data?.path]);
+
+  const entries =
+    listing.data?.directories.filter(
+      (entry) => showHidden || !entry.hidden,
+    ) ?? [];
+  const selectableRoots =
+    roots.data?.filter((root) => root.kind !== "home") ?? [];
+  const selectedRoot =
+    selectableRoots
+      .filter((root) => {
+        const rootPath = root.path.replace(/[\\/]+$/, "");
+        return (
+          currentPath === rootPath ||
+          currentPath.startsWith(`${rootPath}${pathSeparator(currentPath)}`)
+        );
+      })
+      .sort((left, right) => right.path.length - left.path.length)[0]?.path ??
+    "";
+
+  return (
+    <Modal
+      title={t("directoryPickerTitle")}
+      onClose={onClose}
+      panelClassName="directory-picker-modal"
+    >
+      <p className="modal-copy">{t("directoryPickerDescription")}</p>
+      <div className="directory-picker-navigation">
+        <button
+          type="button"
+          className="icon-button directory-parent-button"
+          disabled={!listing.data?.parent}
+          onClick={() => {
+            if (listing.data?.parent) setCurrentPath(listing.data.parent);
+          }}
+          title={t("parentDirectory")}
+          aria-label={t("parentDirectory")}
+        >
+          <ArrowUp size={15} />
+        </button>
+        <div className="directory-current-path" title={listing.data?.path}>
+          <Folder size={14} />
+          <span>{listing.data?.path ?? currentPath}</span>
+        </div>
+        <select
+          className="text-field directory-drive-select"
+          value={selectedRoot}
+          onChange={(event) => {
+            if (event.target.value) setCurrentPath(event.target.value);
+          }}
+          aria-label={t("directoryRoots")}
+          title={t("directoryRoots")}
+        >
+          <option value="">{t("directoryRoots")}</option>
+          {selectableRoots.map((root) => (
+            <option key={root.path} value={root.path}>
+              {root.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={() => void listing.refetch()}
+          title={t("refreshDirectories")}
+          aria-label={t("refreshDirectories")}
+        >
+          <RefreshCw
+            size={14}
+            className={listing.isFetching ? "spin" : undefined}
+          />
+        </button>
+      </div>
+      <div className="directory-picker-toolbar">
+        <label className="directory-hidden-toggle">
+          <input
+            type="checkbox"
+            checked={showHidden}
+            onChange={(event) => setShowHidden(event.target.checked)}
+          />
+          {t("showHiddenDirectories")}
+        </label>
+        <span>{t("directoryCount", { count: entries.length })}</span>
+      </div>
+      <div className="directory-picker-list">
+        {listing.isLoading ? (
+          <div className="dialog-loading">
+            <LoaderCircle size={16} className="spin" />
+            {t("loading")}
+          </div>
+        ) : listing.error ? (
+          <div className="inline-error">
+            <AlertCircle size={15} />
+            {listing.error.message}
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="dialog-empty">{t("noChildDirectories")}</div>
+        ) : (
+          entries.map((entry) => (
+            <button
+              type="button"
+              className="directory-option"
+              key={entry.path}
+              onClick={() => setCurrentPath(entry.path)}
+              title={entry.path}
+            >
+              {entry.isGitRepository ? (
+                <FolderGit2 size={16} />
+              ) : (
+                <Folder size={16} />
+              )}
+              <span>{entry.name}</span>
+              {entry.isGitRepository && (
+                <span className="git-repository-label">
+                  {t("gitRepository")}
+                </span>
+              )}
+            </button>
+          ))
+        )}
+        {listing.data?.truncated && (
+          <div className="directory-truncated">
+            {t("directoryListTruncated")}
+          </div>
+        )}
+      </div>
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={!listing.data?.path}
+          onClick={() => {
+            if (listing.data?.path) onSelect(listing.data.path);
+          }}
+        >
+          {t("chooseCurrentDirectory")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function pathSeparator(value: string) {
+  return value.includes("\\") ? "\\" : "/";
+}
+
+function generatedFeatureBranch(name: string, suffix: string) {
+  const slug = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 42)
+    .replace(/-+$/g, "");
+  return slug ? `feature/${slug}-${suffix}` : `feature/${suffix}`;
+}
+
+function CreateFeatureDialog({
+  repository,
+  onClose,
+  onCreated,
+}: {
+  repository: RepositorySummary;
+  onClose: () => void;
+  onCreated: (worktree: WorktreeSummary) => void;
+}) {
+  const { t } = useI18n();
+  const [featureName, setFeatureName] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [baseRef, setBaseRef] = useState("");
+  const [targetPath, setTargetPath] = useState("");
+  const generatedSuffix = useRef(
+    Date.now().toString(36).slice(-6),
+  ).current;
+  const generatedBranch = useMemo(
+    () => generatedFeatureBranch(featureName, generatedSuffix),
+    [featureName, generatedSuffix],
+  );
+  const resolvedBranch = branch.trim() || generatedBranch;
+  const generatedPath = defaultWorktreePath(repository, resolvedBranch);
+  const resolvedPath = targetPath.trim() || generatedPath;
+  const branches = useQuery({
+    queryKey: ["repository-branches", repository.id],
+    queryFn: () => api.branches(repository.id),
+  });
+  const mutation = useMutation({
+    mutationFn: api.createWorktree,
+    onSuccess: (result) => {
+      const normalizedPath = (value: string) =>
+        value.replace(/\\/g, "/").toLowerCase();
+      const created = result.worktrees.find(
+        (worktree) =>
+          normalizedPath(worktree.path) === normalizedPath(resolvedPath),
+      );
+      if (created) onCreated(created);
+    },
+  });
+
+  useEffect(() => {
+    if (baseRef || !branches.data) return;
+    const preferred =
+      branches.data.currentBranch ?? branches.data.branches[0] ?? "";
+    setBaseRef(preferred);
+  }, [baseRef, branches.data]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    mutation.mutate({
+      repositoryId: repository.id,
+      path: resolvedPath,
+      branch: resolvedBranch,
+      baseRef,
+      displayName: featureName.trim(),
+    });
+  };
+
+  return (
+    <Modal title={t("createFeatureTitle")} onClose={onClose}>
+      <form onSubmit={submit}>
+        <p className="modal-copy">{t("createFeatureDescription")}</p>
+        <label className="field-label" htmlFor="feature-name">
+          {t("featureName")}
+        </label>
+        <input
+          id="feature-name"
+          autoFocus
+          className="text-field"
+          value={featureName}
+          onChange={(event) => setFeatureName(event.target.value)}
+          placeholder={t("featureNamePlaceholder")}
+          maxLength={120}
+        />
+        <div className="field-hint">{t("featureNameHint")}</div>
+
+        <div className="feature-base-row">
+          <span>{t("startingVersion")}</span>
+          <strong>
+            {baseRef ||
+              (branches.isLoading
+                ? t("loadingBranches")
+                : t("currentVersion"))}
+          </strong>
+          <button
+            type="button"
+            className="feature-advanced-toggle"
+            onClick={() => setAdvancedOpen((current) => !current)}
+            aria-expanded={advancedOpen}
+          >
+            {t("changeSettings")}
+            <ChevronDown
+              size={13}
+              className={advancedOpen ? "summary-chevron-open" : undefined}
+            />
+          </button>
+        </div>
+        {branches.error && (
+          <div className="inline-error">
+            <AlertCircle size={15} />
+            {branches.error.message}
+          </div>
+        )}
+
+        {advancedOpen && (
+          <div className="feature-advanced-settings">
+            <label className="field-label" htmlFor="base-branch">
+              {t("startingVersion")}
+            </label>
+            <select
+              id="base-branch"
+              className="text-field"
+              value={baseRef}
+              onChange={(event) => setBaseRef(event.target.value)}
+              disabled={branches.isLoading || !branches.data?.branches.length}
+            >
+              {!baseRef && (
+                <option value="">
+                  {branches.isLoading
+                    ? t("loadingBranches")
+                    : t("startingVersion")}
+                </option>
+              )}
+              {branches.data?.branches.map((branchName) => (
+                <option key={branchName} value={branchName}>
+                  {branchName}
+                  {branchName === branches.data.currentBranch
+                    ? ` (${t("currentVersion")})`
+                    : ""}
+                </option>
+              ))}
+            </select>
+
+            <label className="field-label" htmlFor="branch-name">
+              {t("internalIdentifier")}
+            </label>
+            <input
+              id="branch-name"
+              className="text-field"
+              value={branch}
+              onChange={(event) => setBranch(event.target.value)}
+              placeholder={generatedBranch}
+            />
+
+            <label className="field-label" htmlFor="target-path">
+              {t("saveLocation")}
+            </label>
+            <input
+              id="target-path"
+              className="text-field"
+              value={targetPath}
+              onChange={(event) => setTargetPath(event.target.value)}
+              placeholder={generatedPath}
+            />
+            <div className="feature-technical-preview" title={resolvedPath}>
+              {t("technicalInfo")}: {resolvedBranch}
+            </div>
+          </div>
+        )}
+        {mutation.error && (
+          <div className="inline-error" title={mutation.error.message}>
+            <AlertCircle size={15} />
+            {t("featureCreateError")}
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="secondary-button" onClick={onClose}>
+            {t("cancel")}
+          </button>
+          <button
+            className="primary-button compact"
+            disabled={
+              !baseRef ||
+              !featureName.trim() ||
+              branches.isLoading ||
+              mutation.isPending
+            }
+          >
+            {mutation.isPending && <LoaderCircle size={15} className="spin" />}
+            {t("createAndStart")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

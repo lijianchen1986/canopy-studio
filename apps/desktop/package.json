@@ -1,0 +1,21 @@
+{
+  "name": "@canopy-studio/desktop",
+  "version": "0.1.0",
+  "description": "Canopy Studio desktop and local agent runtime",
+  "author": "Canopy Studio",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "install-electron && electron .",
+    "start": "install-electron && electron .",
+    "test": "node --test test/*.test.cjs",
+    "dist:win": "electron-builder --config electron-builder.yml --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

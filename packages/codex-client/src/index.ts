@@ -1,0 +1,394 @@
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import type { CodexV2 } from "@canopy-studio/codex-protocol";
+
+interface JsonRpcResponse {
+  id: string | number;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+export interface CodexNotification {
+  method: string;
+  params?: unknown;
+}
+
+export interface CodexServerRequest extends CodexNotification {
+  id: string | number;
+}
+
+export interface CodexClientOptions {
+  codexBin?: string;
+  yolo?: boolean;
+  onNotification?: (notification: CodexNotification) => void;
+  onServerRequest?: (request: CodexServerRequest) => void;
+  onStderr?: (line: string) => void;
+}
+
+interface LaunchCommand {
+  file: string;
+  args: string[];
+}
+
+function findOnPath(command: string): string | null {
+  const lookup = process.platform === "win32" ? "where.exe" : "which";
+  const result = spawnSync(lookup, [command], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.status !== 0) return null;
+  return result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+}
+
+function commandForWrapper(
+  wrapperPath: string,
+  yolo: boolean,
+): LaunchCommand | null {
+  const candidate = path.join(
+    path.dirname(wrapperPath),
+    "node_modules",
+    "@openai",
+    "codex",
+    "bin",
+    "codex.js",
+  );
+  if (!fs.existsSync(candidate)) return null;
+  return {
+    file: process.execPath,
+    args: [
+      candidate,
+      ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+      "app-server",
+      "--listen",
+      "stdio://",
+    ],
+  };
+}
+
+export function resolveCodexLaunch(
+  codexBin?: string,
+  yolo = false,
+): LaunchCommand {
+  const configured = codexBin ?? process.env.CANOPY_STUDIO_CODEX_BIN;
+  if (configured) {
+    if (/\.(?:c|m)?js$/.test(configured)) {
+      return {
+        file: process.execPath,
+        args: [
+          configured,
+          ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+          "app-server",
+          "--listen",
+          "stdio://",
+        ],
+      };
+    }
+    if (process.platform === "win32" && configured.endsWith(".cmd")) {
+      const wrapper = commandForWrapper(configured, yolo);
+      if (wrapper) return wrapper;
+    }
+    return {
+      file: configured,
+      args: [
+        ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+        "app-server",
+        "--listen",
+        "stdio://",
+      ],
+    };
+  }
+
+  if (process.platform === "win32") {
+    const wrapperPath = findOnPath("codex.cmd");
+    if (wrapperPath) {
+      const wrapper = commandForWrapper(wrapperPath, yolo);
+      if (wrapper) return wrapper;
+    }
+  }
+
+  return {
+    file: "codex",
+    args: [
+      ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+      "app-server",
+      "--listen",
+      "stdio://",
+    ],
+  };
+}
+
+export class CodexAppServerClient {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private starting: Promise<void> | null = null;
+  private nextId = 1;
+  private pending = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (reason: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+
+  constructor(private readonly options: CodexClientOptions = {}) {}
+
+  async startThread(
+    params: CodexV2.ThreadStartParams,
+  ): Promise<CodexV2.ThreadStartResponse> {
+    return this.request<CodexV2.ThreadStartResponse>("thread/start", params);
+  }
+
+  async listThreads(
+    params: CodexV2.ThreadListParams,
+  ): Promise<CodexV2.ThreadListResponse> {
+    return this.request<CodexV2.ThreadListResponse>("thread/list", params);
+  }
+
+  async readThread(
+    params: CodexV2.ThreadReadParams,
+  ): Promise<CodexV2.ThreadReadResponse> {
+    return this.request<CodexV2.ThreadReadResponse>("thread/read", params);
+  }
+
+  async listThreadItems(
+    params: CodexV2.ThreadItemsListParams,
+  ): Promise<CodexV2.ThreadItemsListResponse> {
+    return this.request<CodexV2.ThreadItemsListResponse>(
+      "thread/items/list",
+      params,
+    );
+  }
+
+  async resumeThread(
+    params: CodexV2.ThreadResumeParams,
+  ): Promise<CodexV2.ThreadResumeResponse> {
+    return this.request<CodexV2.ThreadResumeResponse>("thread/resume", params);
+  }
+
+  async startTurn(
+    params: CodexV2.TurnStartParams,
+  ): Promise<CodexV2.TurnStartResponse> {
+    return this.request<CodexV2.TurnStartResponse>("turn/start", params);
+  }
+
+  async steerTurn(
+    params: CodexV2.TurnSteerParams,
+  ): Promise<CodexV2.TurnSteerResponse> {
+    return this.request<CodexV2.TurnSteerResponse>("turn/steer", params);
+  }
+
+  async interruptTurn(
+    params: CodexV2.TurnInterruptParams,
+  ): Promise<CodexV2.TurnInterruptResponse> {
+    return this.request<CodexV2.TurnInterruptResponse>("turn/interrupt", params);
+  }
+
+  async ensureStarted(): Promise<void> {
+    if (this.child && !this.child.killed) return;
+    if (this.starting) return this.starting;
+
+    this.starting = this.launch();
+    try {
+      await this.starting;
+    } finally {
+      this.starting = null;
+    }
+  }
+
+  respond(id: string | number, result: unknown): void {
+    this.write({
+      id,
+      result,
+    });
+  }
+
+  respondError(id: string | number, message: string): void {
+    this.write({
+      id,
+      error: {
+        code: -32601,
+        message,
+      },
+    });
+  }
+
+  async stop(): Promise<void> {
+    const child = this.child;
+    this.child = null;
+    if (!child || child.killed) return;
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } else {
+      child.stdin.end();
+      child.kill("SIGTERM");
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  private async launch(): Promise<void> {
+    const launch = resolveCodexLaunch(
+      this.options.codexBin,
+      this.options.yolo,
+    );
+    const child = spawn(launch.file, launch.args, {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        RUST_LOG: process.env.RUST_LOG ?? "error",
+      },
+      shell: false,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.child = child;
+
+    const lines = readline.createInterface({ input: child.stdout });
+    lines.on("line", (line) => this.handleLine(line));
+
+    const stderr = readline.createInterface({ input: child.stderr });
+    stderr.on("line", (line) => this.options.onStderr?.(line));
+
+    child.once("error", (error) => {
+      this.rejectAll(error);
+      this.child = null;
+    });
+
+    child.once("exit", (code, signal) => {
+      const message = `Codex app-server exited (code=${code ?? "null"}, signal=${signal ?? "null"}).`;
+      this.rejectAll(new Error(message));
+      this.child = null;
+    });
+
+    const response = await this.request<{
+      userAgent: string;
+      codexHome: string;
+      platformFamily: string;
+      platformOs: string;
+    }>("initialize", {
+      clientInfo: {
+        name: "canopy-studio",
+        title: "Canopy Studio",
+        version: "0.1.0",
+      },
+      capabilities: null,
+    });
+    if (!response.userAgent) {
+      throw new Error("Codex app-server did not return a user agent.");
+    }
+    this.write({ method: "initialized" });
+  }
+
+  private request<T>(method: string, params?: unknown): Promise<T> {
+    if (!this.child) {
+      if (method === "initialize") {
+        // The child is assigned before initialize is sent in launch().
+      } else {
+        throw new Error("Codex app-server is not running.");
+      }
+    }
+
+    const id = this.nextId;
+    this.nextId += 1;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex request timed out: ${method}`));
+      }, 60_000);
+      this.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      });
+      try {
+        this.write({ id, method, params });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  private write(message: unknown): void {
+    if (!this.child || !this.child.stdin.writable) {
+      throw new Error("Codex app-server stdin is not available.");
+    }
+    this.child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private handleLine(line: string): void {
+    if (!line.trim()) return;
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      this.options.onStderr?.(line);
+      return;
+    }
+
+    if (
+      typeof message.id === "number" &&
+      ("result" in message || "error" in message)
+    ) {
+      this.handleResponse(message as unknown as JsonRpcResponse);
+      return;
+    }
+
+    if (typeof message.method !== "string") return;
+    if ("id" in message) {
+      this.options.onServerRequest?.({
+        id: message.id as string | number,
+        method: message.method,
+        params: message.params,
+      });
+      return;
+    }
+
+    this.options.onNotification?.({
+      method: message.method,
+      params: message.params,
+    });
+  }
+
+  private handleResponse(response: JsonRpcResponse): void {
+    if (typeof response.id !== "number") return;
+    const pending = this.pending.get(response.id);
+    if (!pending) return;
+    this.pending.delete(response.id);
+    clearTimeout(pending.timer);
+    if (response.error) {
+      pending.reject(
+        new Error(
+          `${response.error.message} (${response.error.code})${
+            response.error.data ? `: ${JSON.stringify(response.error.data)}` : ""
+          }`,
+        ),
+      );
+      return;
+    }
+    pending.resolve(response.result);
+  }
+
+  private rejectAll(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+}

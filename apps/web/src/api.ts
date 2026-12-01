@@ -1,0 +1,193 @@
+import type {
+  ConversationDetail,
+  ConversationSummary,
+  CreateWorktreeInput,
+  DirectoryListing,
+  DirectoryRoot,
+  GitChangesSummary,
+  RepositorySummary,
+  RepositoryBranches,
+  RuntimeStatus,
+  SettingsSnapshot,
+  SettingsUpdateResult,
+  SpeechCredentials,
+  UpdateSettingsInput,
+  WorktreeConversationState,
+  WorktreeSummary,
+} from "@canopy-studio/contracts";
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as
+      | { message?: string }
+      | null;
+    throw new Error(body?.message ?? `Request failed with ${response.status}.`);
+  }
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => request<RuntimeStatus>("/api/health"),
+  settings: () => request<SettingsSnapshot>("/api/settings"),
+  updateSettings: (input: UpdateSettingsInput) =>
+    request<SettingsUpdateResult>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  repositories: () => request<RepositorySummary[]>("/api/repositories"),
+  speechCredentials: () =>
+    request<SpeechCredentials>("/api/speech/credentials"),
+  selectDirectory: (options?: {
+    language?: "zh" | "en";
+    defaultPath?: string;
+  }) =>
+    request<{ path: string | null }>("/api/system/select-directory", {
+      method: "POST",
+      body: JSON.stringify(options ?? {}),
+    }),
+  directoryRoots: () =>
+    request<DirectoryRoot[]>("/api/system/roots"),
+  directories: (path?: string) =>
+    request<DirectoryListing>(
+      `/api/system/directories${
+        path ? `?path=${encodeURIComponent(path)}` : ""
+      }`,
+    ),
+  importRepository: (path: string) =>
+    request<RepositorySummary>("/api/repositories/import", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  createWorktree: (input: CreateWorktreeInput) =>
+    request<{ worktrees: WorktreeSummary[] }>("/api/worktrees", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  branches: (repositoryId: string) =>
+    request<RepositoryBranches>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/branches`,
+    ),
+  gitChanges: (repositoryId: string, worktreePath: string) =>
+    request<GitChangesSummary>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/changes?worktreePath=${encodeURIComponent(worktreePath)}`,
+    ),
+  gitDiff: (
+    repositoryId: string,
+    worktreePath: string,
+    filePath: string,
+    scope: "staged" | "unstaged" | "untracked",
+  ) =>
+    request<{ diff: string }>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/diff?worktreePath=${encodeURIComponent(worktreePath)}&filePath=${encodeURIComponent(filePath)}&scope=${scope}`,
+    ),
+  conversations: (worktreePath: string, repositoryId: string) =>
+    request<ConversationSummary[]>(
+      `/api/conversations?worktreePath=${encodeURIComponent(worktreePath)}&repositoryId=${encodeURIComponent(repositoryId)}`,
+    ),
+  currentWorktreeConversation: (repositoryId: string, worktreePath: string) =>
+    request<WorktreeConversationState>(
+      `/api/worktrees/current-conversation?worktreePath=${encodeURIComponent(worktreePath)}&repositoryId=${encodeURIComponent(repositoryId)}`,
+    ),
+  startNewWorktreeConversation: (
+    repositoryId: string,
+    worktreePath: string,
+  ) =>
+    request<WorktreeConversationState>(
+      "/api/worktrees/current-conversation/new",
+      {
+        method: "POST",
+        body: JSON.stringify({ repositoryId, worktreePath }),
+      },
+    ),
+  selectWorktreeConversation: (
+    repositoryId: string,
+    worktreePath: string,
+    conversationId: string,
+  ) =>
+    request<WorktreeConversationState>(
+      "/api/worktrees/current-conversation/select",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          repositoryId,
+          worktreePath,
+          conversationId,
+        }),
+      },
+    ),
+  conversation: (id: string, repositoryId: string, after = 0) =>
+    request<ConversationDetail>(
+      `/api/conversations/${encodeURIComponent(id)}?repositoryId=${encodeURIComponent(repositoryId)}&after=${after}`,
+    ),
+  createConversation: (repositoryId: string, worktreePath: string) =>
+    request<ConversationSummary>("/api/conversations", {
+      method: "POST",
+      body: JSON.stringify({ repositoryId, worktreePath }),
+    }),
+  startTurn: (
+    conversationId: string,
+    text: string,
+    context?: {
+      merge?: { repositoryId: string; targetBranch: string };
+      gitAction?: {
+        type: "commit" | "merge";
+        repositoryId: string;
+      };
+    },
+  ) =>
+    request<{ turn: { id: string } }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/turns`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          text,
+          ...(context?.merge ? { merge: context.merge } : {}),
+          ...(context?.gitAction ? { gitAction: context.gitAction } : {}),
+        }),
+      },
+    ),
+  steerTurn: (
+    conversationId: string,
+    expectedTurnId: string,
+    text: string,
+  ) =>
+    request<{ turnId: string }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/turns/steer`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text, expectedTurnId }),
+      },
+    ),
+  interrupt: (conversationId: string, turnId: string) =>
+    request(`/api/conversations/${encodeURIComponent(conversationId)}/interrupt`, {
+      method: "POST",
+      body: JSON.stringify({ turnId }),
+    }),
+  respondApproval: (
+    conversationId: string,
+    requestId: string,
+    decision: "accept" | "decline" | "cancel",
+  ) =>
+    request(
+      `/api/conversations/${encodeURIComponent(conversationId)}/approvals/${encodeURIComponent(requestId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      },
+    ),
+};
+
+export function websocketUrl(): string {
+  const explicit = import.meta.env.VITE_AGENT_WS_URL as string | undefined;
+  if (explicit) return explicit;
+  const url = new URL("/ws", window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}

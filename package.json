@@ -1,0 +1,31 @@
+{
+  "name": "canopy-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One view across every Git worktree.",
+  "packageManager": "pnpm@11.0.8",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "check": "pnpm typecheck && pnpm test",
+    "codex:generate": "codex app-server generate-ts --out packages/codex-protocol/src/generated --experimental",
+    "dev": "concurrently -k -n agentd,web -c cyan,magenta \"pnpm dev:agent\" \"pnpm dev:web\"",
+    "dev:agent": "pnpm --filter @canopy-studio/agentd dev",
+    "dev:desktop": "wait-on http://127.0.0.1:4310 && pnpm --filter @canopy-studio/desktop dev",
+    "dev:web": "pnpm --filter @canopy-studio/web dev",
+    "release:win": "node scripts/prepare-desktop-release.mjs && pnpm build && pnpm --filter @canopy-studio/desktop dist:win",
+    "start:lan": "pnpm build && node scripts/start-lan.mjs",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "concurrently": "^10.0.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wait-on": "^9.0.1"
+  }
+}

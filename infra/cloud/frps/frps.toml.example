@@ -1,0 +1,13 @@
+# Copy to /etc/canopy-studio/frps.toml and inject the token from secure storage.
+bindAddr = "0.0.0.0"
+proxyBindAddr = "0.0.0.0"
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "<FRP_TOKEN>"
+
+transport.tls.force = true
+
+allowPorts = [
+  { single = 443 }
+]
