@@ -3126,17 +3126,6 @@ function ChatPanel({
               </nav>
             )}
           </div>
-          {showScrollToBottom && (
-            <button
-              type="button"
-              className="scroll-to-bottom-button"
-              onClick={scrollToLatest}
-              title={t("scrollToLatest")}
-              aria-label={t("scrollToLatest")}
-            >
-              <ChevronDown size={18} />
-            </button>
-          )}
         </div>
       )}
 
@@ -3195,61 +3184,78 @@ function ChatPanel({
               rows={1}
               disabled={sending}
             />
-            <button
-              type="button"
-              className={`voice-button ${
-                voiceStatus === "recording" ? "voice-button-active" : ""
-              }`}
-              onClick={() => {
-                if (voiceStatus === "idle") void startVoiceInput();
-                else if (voiceStatus === "recording") void stopVoiceInput();
-              }}
-              disabled={
-                voiceStatus === "connecting" || voiceStatus === "stopping"
-              }
-              aria-pressed={voiceStatus === "recording"}
-              title={
-                voiceStatus === "recording"
-                  ? t("stopVoiceInput")
-                  : t("startVoiceInput")
-              }
-              aria-label={
-                voiceStatus === "recording"
-                  ? t("stopVoiceInput")
-                  : t("startVoiceInput")
-              }
-            >
-              {voiceStatus === "connecting" || voiceStatus === "stopping" ? (
-                <LoaderCircle size={15} className="spin" />
-              ) : voiceStatus === "recording" ? (
-                <Square size={13} fill="currentColor" />
-              ) : (
-                <Mic size={17} />
-              )}
-            </button>
-            <button
-              className="send-button"
-              onClick={() => void submit()}
-              disabled={!input.trim() || sending}
-              title={running ? t("steerMessage") : t("sendMessage")}
-              aria-label={running ? t("steerMessage") : t("sendMessage")}
-            >
-              {sending ? (
-                <LoaderCircle size={17} className="spin" />
-              ) : (
-                <ArrowUp size={18} />
-              )}
-            </button>
-            {running && (
+            <div className="composer-actions">
               <button
                 type="button"
-                className="run-stop-button"
-                onClick={() => void interrupt()}
-                title={t("stopConversation")}
-                aria-label={t("stopConversation")}
+                className={`voice-button ${
+                  voiceStatus === "recording" ? "voice-button-active" : ""
+                }`}
+                onClick={() => {
+                  if (voiceStatus === "idle") void startVoiceInput();
+                  else if (voiceStatus === "recording") void stopVoiceInput();
+                }}
+                disabled={
+                  voiceStatus === "connecting" || voiceStatus === "stopping"
+                }
+                aria-pressed={voiceStatus === "recording"}
+                title={
+                  voiceStatus === "recording"
+                    ? t("stopVoiceInput")
+                    : t("startVoiceInput")
+                }
+                aria-label={
+                  voiceStatus === "recording"
+                    ? t("stopVoiceInput")
+                    : t("startVoiceInput")
+                }
               >
-                <Square size={12} fill="currentColor" />
+                {voiceStatus === "connecting" || voiceStatus === "stopping" ? (
+                  <LoaderCircle size={15} className="spin" />
+                ) : voiceStatus === "recording" ? (
+                  <Square size={13} fill="currentColor" />
+                ) : (
+                  <Mic size={17} />
+                )}
               </button>
+              <button
+                className="send-button"
+                onClick={() => void submit()}
+                disabled={!input.trim() || sending}
+                title={running ? t("steerMessage") : t("sendMessage")}
+                aria-label={running ? t("steerMessage") : t("sendMessage")}
+              >
+                {sending ? (
+                  <LoaderCircle size={17} className="spin" />
+                ) : (
+                  <ArrowUp size={18} />
+                )}
+              </button>
+            </div>
+            {(showScrollToBottom || running) && (
+              <div className="composer-floating-actions">
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    className="scroll-to-bottom-button"
+                    onClick={scrollToLatest}
+                    title={t("scrollToLatest")}
+                    aria-label={t("scrollToLatest")}
+                  >
+                    <ChevronDown size={18} />
+                  </button>
+                )}
+                {running && (
+                  <button
+                    type="button"
+                    className="run-stop-button"
+                    onClick={() => void interrupt()}
+                    title={t("stopConversation")}
+                    aria-label={t("stopConversation")}
+                  >
+                    <Square size={12} fill="currentColor" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
