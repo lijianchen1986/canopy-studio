@@ -1,7 +1,9 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
 import type { CodexV2 } from "@canopy-studio/codex-protocol";
 
 interface JsonRpcResponse {
@@ -37,6 +39,12 @@ interface LaunchCommand {
   executablePath: string;
 }
 
+interface NativeCodexTarget {
+  packageName: string;
+  targetTriple: string;
+  executableName: string;
+}
+
 function findOnPath(command: string): string | null {
   const lookup = process.platform === "win32" ? "where.exe" : "which";
   const result = spawnSync(lookup, [command], {
@@ -45,6 +53,89 @@ function findOnPath(command: string): string | null {
   });
   if (result.status !== 0) return null;
   return result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
+}
+
+function nativeCodexTarget(): NativeCodexTarget | null {
+  const targets: Record<string, NativeCodexTarget> = {
+    "linux:x64": {
+      packageName: "@openai/codex-linux-x64",
+      targetTriple: "x86_64-unknown-linux-musl",
+      executableName: "codex",
+    },
+    "linux:arm64": {
+      packageName: "@openai/codex-linux-arm64",
+      targetTriple: "aarch64-unknown-linux-musl",
+      executableName: "codex",
+    },
+    "android:x64": {
+      packageName: "@openai/codex-linux-x64",
+      targetTriple: "x86_64-unknown-linux-musl",
+      executableName: "codex",
+    },
+    "android:arm64": {
+      packageName: "@openai/codex-linux-arm64",
+      targetTriple: "aarch64-unknown-linux-musl",
+      executableName: "codex",
+    },
+    "darwin:x64": {
+      packageName: "@openai/codex-darwin-x64",
+      targetTriple: "x86_64-apple-darwin",
+      executableName: "codex",
+    },
+    "darwin:arm64": {
+      packageName: "@openai/codex-darwin-arm64",
+      targetTriple: "aarch64-apple-darwin",
+      executableName: "codex",
+    },
+    "win32:x64": {
+      packageName: "@openai/codex-win32-x64",
+      targetTriple: "x86_64-pc-windows-msvc",
+      executableName: "codex.exe",
+    },
+    "win32:arm64": {
+      packageName: "@openai/codex-win32-arm64",
+      targetTriple: "aarch64-pc-windows-msvc",
+      executableName: "codex.exe",
+    },
+  };
+  return targets[`${process.platform}:${process.arch}`] ?? null;
+}
+
+function findNativeCodex(wrapperPath: string): string | null {
+  const target = nativeCodexTarget();
+  if (!target) return null;
+  const wrapperRequire = createRequire(pathToFileURL(wrapperPath));
+  try {
+    const packageJsonPath = wrapperRequire.resolve(
+      `${target.packageName}/package.json`,
+    );
+    const executablePath = path.join(
+      path.dirname(packageJsonPath),
+      "vendor",
+      target.targetTriple,
+      "bin",
+      target.executableName,
+    );
+    return fs.existsSync(executablePath) ? executablePath : null;
+  } catch {
+    return null;
+  }
+}
+
+function nativeCodexCommand(
+  executablePath: string,
+  yolo: boolean,
+): LaunchCommand {
+  return {
+    file: executablePath,
+    args: [
+      ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+      "app-server",
+      "--listen",
+      "stdio://",
+    ],
+    executablePath,
+  };
 }
 
 function commandForWrapper(
@@ -60,6 +151,8 @@ function commandForWrapper(
     "codex.js",
   );
   if (!fs.existsSync(candidate)) return null;
+  const nativeExecutable = findNativeCodex(candidate);
+  if (nativeExecutable) return nativeCodexCommand(nativeExecutable, yolo);
   return {
     file: process.execPath,
     args: [
@@ -88,6 +181,10 @@ export function resolveCodexLaunch(
   const configured = codexBin ?? process.env.CANOPY_STUDIO_CODEX_BIN;
   if (configured) {
     if (/\.(?:c|m)?js$/.test(configured)) {
+      const nativeExecutable = findNativeCodex(configured);
+      if (nativeExecutable) {
+        return nativeCodexCommand(nativeExecutable, yolo);
+      }
       return {
         file: process.execPath,
         args: [
