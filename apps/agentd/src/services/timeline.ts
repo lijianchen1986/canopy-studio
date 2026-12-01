@@ -1,5 +1,16 @@
-import type { TimelineItem } from "@canopy-studio/contracts";
+import path from "node:path";
+import type {
+  TimelineAsset,
+  TimelineItem,
+} from "@canopy-studio/contracts";
 import type { CodexV2 } from "@canopy-studio/codex-protocol";
+import {
+  normalizeAgentMessage,
+  normalizeDynamicToolOutput,
+  normalizeFunctionOutput,
+  normalizeUserMessage,
+  type AgentAssetContext,
+} from "./agent-assets";
 
 function isoFromMs(value: number | null | undefined): string | undefined {
   return typeof value === "number" ? new Date(value).toISOString() : undefined;
@@ -27,6 +38,7 @@ export function toTimelineItem(
   item: CodexV2.ThreadItem,
   turnId: string,
   lifecycle: { startedAtMs?: number; completedAtMs?: number } = {},
+  assetContext?: Omit<AgentAssetContext, "itemId">,
 ): TimelineItem {
   const base = {
     id: item.id,
@@ -39,23 +51,40 @@ export function toTimelineItem(
     ),
     status: statusOf(item, lifecycle.completedAtMs),
   };
+  const context = assetContext
+    ? { ...assetContext, itemId: item.id }
+    : undefined;
 
   switch (item.type) {
     case "userMessage": {
-      const text = item.content
-        .flatMap((content) => {
-          if (content.type === "text") return [content.text];
-          if (content.type === "localImage") return [`[Image: ${content.path}]`];
-          if (content.type === "image" && "url" in content) {
-            return [`[Image: ${content.url}]`];
-          }
-          return [];
-        })
-        .join("\n");
-      return { ...base, type: "userMessage", text };
+      const normalized = context
+        ? normalizeUserMessage(item.content, context)
+        : {
+            text: item.content
+              .flatMap((content) =>
+                content.type === "text" ? [content.text] : [],
+              )
+              .join("\n"),
+            assets: [],
+          };
+      return {
+        ...base,
+        type: "userMessage",
+        text: normalized.text,
+        ...(normalized.assets.length ? { assets: normalized.assets } : {}),
+      };
     }
-    case "agentMessage":
-      return { ...base, type: "agentMessage", text: item.text };
+    case "agentMessage": {
+      const normalized = context
+        ? normalizeAgentMessage(item.text, context)
+        : { text: item.text, assets: [] };
+      return {
+        ...base,
+        type: "agentMessage",
+        text: normalized.text,
+        ...(normalized.assets.length ? { assets: normalized.assets } : {}),
+      };
+    }
     case "reasoning":
       return {
         ...base,
@@ -97,23 +126,33 @@ export function toTimelineItem(
         arguments: stringify(item.arguments),
         result: stringify(item.result ?? item.error),
       };
-    case "dynamicToolCall":
+    case "dynamicToolCall": {
+      const output = context
+        ? normalizeDynamicToolOutput(item.contentItems, context)
+        : { text: stringify(item.contentItems), assets: [] };
       return {
         ...base,
         type: "toolCall",
         name: item.namespace ? `${item.namespace}.${item.tool}` : item.tool,
         detail: "Dynamic tool call",
         arguments: stringify(item.arguments),
-        result: stringify(item.contentItems),
+        result: output.text,
+        ...(output.assets.length ? { assets: output.assets } : {}),
       };
-    case "functionCallOutput":
+    }
+    case "functionCallOutput": {
+      const output = context
+        ? normalizeFunctionOutput(item.output, context)
+        : { text: stringify(item.output), assets: [] };
       return {
         ...base,
         type: "toolCall",
         name: item.namespace ? `${item.namespace}.${item.name}` : item.name,
         detail: "Tool output",
-        result: stringify(item.output),
+        result: output.text,
+        ...(output.assets.length ? { assets: output.assets } : {}),
       };
+    }
     case "webSearch":
       return {
         ...base,
@@ -155,19 +194,61 @@ export function toTimelineItem(
         label: "Context compacted",
       };
     case "imageView":
+      {
+        const asset = context
+          ? context.registry.registerFile({
+              conversationId: context.conversationId,
+              itemId: context.itemId,
+              sourceKey: "image-view",
+              filePath: item.path,
+              allowedRoots: [context.cwd],
+            })
+          : null;
       return {
         ...base,
         type: "activity",
         label: "Viewed image",
         detail: item.path,
+        ...(asset ? { assets: [asset] } : {}),
       };
-    case "imageGeneration":
+      }
+    case "imageGeneration": {
+      const assets: TimelineAsset[] = [];
+      if (context) {
+        let asset = null;
+        if (item.savedPath) {
+          asset = context.registry.registerFile({
+            conversationId: context.conversationId,
+            itemId: context.itemId,
+            sourceKey: "generated-image",
+            filePath: item.savedPath,
+            allowedRoots: [context.cwd, path.dirname(item.savedPath)],
+            purpose: "output",
+          });
+        }
+        if (!asset && "result" in item && item.result?.trim()) {
+          try {
+            asset = context.registry.registerInline({
+              conversationId: context.conversationId,
+              itemId: context.itemId,
+              sourceKey: "generated-image",
+              data: Buffer.from(item.result, "base64"),
+              purpose: "output",
+            });
+          } catch {
+            asset = null;
+          }
+        }
+        if (asset) assets.push(asset);
+      }
       return {
         ...base,
-        type: "activity",
-        label: "Generated image",
-        detail: stringify(item),
+        type: "imageGeneration",
+        prompt: item.revisedPrompt ?? null,
+        failure: item.failure?.type ?? null,
+        assets,
       };
+    }
     default:
       return {
         ...base,

@@ -12,6 +12,7 @@ import { DoubaoSpeechService } from "./services/speech";
 import { createEventRecorder } from "./services/event-recorder";
 import { registerRepositoryRoutes } from "./routes/repositories";
 import { registerConversationRoutes } from "./routes/conversations";
+import { registerAssetRoutes } from "./routes/assets";
 import { registerWorktreeRoutes } from "./routes/worktrees";
 import { registerSystemRoutes } from "./routes/system";
 import { registerSpeechRoutes } from "./routes/speech";
@@ -73,6 +74,7 @@ export async function buildServer(input: {
 
   registerWebSocketRoutes(app, hub);
   registerRepositoryRoutes(app, { store });
+  registerAssetRoutes(app, { registry: codex.assets });
   registerConversationRoutes(app, {
     store,
     codex,

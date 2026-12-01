@@ -63,6 +63,7 @@ import { api, websocketUrl } from "./api";
 import { useI18n, type Language } from "./i18n";
 import { DoubaoSpeechClient } from "./speech";
 import { useTheme, type Theme } from "./theme";
+import { TimelineAssets } from "./TimelineAssets";
 
 const COMPOSER_MAX_HEIGHT = 240;
 const SIDEBAR_MIN_WIDTH = 248;
@@ -3556,7 +3557,8 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
         <div className="message-avatar"><span>{t("you")}</span></div>
         <div className="message-body">
           <div className="message-role">{t("you")}</div>
-          <div className="user-message">{item.text}</div>
+          {item.text && <div className="user-message">{item.text}</div>}
+          <TimelineAssets assets={item.assets} compact />
         </div>
       </article>
     );
@@ -3575,6 +3577,7 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
               {item.text}
             </ReactMarkdown>
           </div>
+          <TimelineAssets assets={item.assets} />
           {item.status === "inProgress" && (
             <span className="stream-caret" aria-label={t("running")} />
           )}
@@ -3690,6 +3693,7 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
             <pre>{item.result}</pre>
           </>
         )}
+        <TimelineAssets assets={item.assets} compact />
       </details>
     );
   }
@@ -3704,6 +3708,26 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
         </summary>
         <pre>{item.detail}</pre>
       </details>
+    );
+  }
+
+  if (item.type === "imageGeneration") {
+    return (
+      <article className="message message-assistant">
+        <div className="message-avatar">
+          <div className="mini-parallel-mark"><ParallelMark /></div>
+        </div>
+        <div className="message-body">
+          <div className="message-role">{t("generatedImage")}</div>
+          {item.prompt && <p className="generated-image-prompt">{item.prompt}</p>}
+          <TimelineAssets assets={item.assets} />
+          {!item.assets.length && (
+            <div className="generated-image-unavailable">
+              {item.failure ? `${t("generatedImageUnavailable")}: ${item.failure}` : t("generatedImageUnavailable")}
+            </div>
+          )}
+        </div>
+      </article>
     );
   }
 

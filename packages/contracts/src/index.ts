@@ -220,12 +220,38 @@ interface EventBase {
   timestamp: string;
 }
 
+export type TimelineAssetKind =
+  | "image"
+  | "audio"
+  | "video"
+  | "html"
+  | "pdf"
+  | "spreadsheet"
+  | "document"
+  | "presentation"
+  | "archive"
+  | "text"
+  | "other";
+
+export type TimelineAssetPresentation = "image" | "interactive" | "file";
+
+export interface TimelineAsset {
+  id: string;
+  name: string;
+  kind: TimelineAssetKind;
+  mimeType: string;
+  size: number;
+  presentation: TimelineAssetPresentation;
+  purpose?: "source" | "output";
+}
+
 interface TimelineItemBase {
   id: string;
   turnId: string;
   startedAt: string;
   completedAt?: string;
   status: string;
+  assets?: TimelineAsset[];
 }
 
 export type TimelineItem =
@@ -268,6 +294,12 @@ export type TimelineItem =
   | (TimelineItemBase & {
       type: "webSearch";
       detail: string;
+    })
+  | (TimelineItemBase & {
+      type: "imageGeneration";
+      prompt: string | null;
+      failure: string | null;
+      assets: TimelineAsset[];
     })
   | (TimelineItemBase & {
       type: "activity";

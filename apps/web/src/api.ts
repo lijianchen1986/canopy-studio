@@ -190,3 +190,7 @@ export function websocketUrl(): string {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
+
+export function assetUrl(id: string, download = false): string {
+  return `/api/assets/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
+}

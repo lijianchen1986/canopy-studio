@@ -10,6 +10,7 @@ import {
   type CodexServerRequest,
 } from "@canopy-studio/codex-client";
 import type { CodexV2 } from "@canopy-studio/codex-protocol";
+import { AssetRegistry } from "./assets";
 import { toTimelineItem } from "./timeline";
 
 interface PendingApproval {
@@ -32,6 +33,8 @@ export class CodexManager {
   private readonly loadedThreads = new Set<string>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly activeTurnIds = new Set<string>();
+  private readonly threadCwd = new Map<string, string>();
+  readonly assets: AssetRegistry;
   private itemListingSupported: boolean | null = null;
 
   constructor(
@@ -39,9 +42,14 @@ export class CodexManager {
       conversationId: string,
       event: EventDraft,
     ) => CanopyStudioEvent,
-    options: { codexBin?: string; codexYolo?: boolean } = {},
+    options: {
+      codexBin?: string;
+      codexYolo?: boolean;
+      assets?: AssetRegistry;
+    } = {},
   ) {
     this.codexYolo = options.codexYolo ?? false;
+    this.assets = options.assets ?? new AssetRegistry();
     this.client = new CodexAppServerClient({
       codexBin: options.codexBin,
       yolo: this.codexYolo,
@@ -63,6 +71,7 @@ export class CodexManager {
       serviceName: "canopy-studio",
     });
     this.conversationIdByThread.set(response.thread.id, response.thread.id);
+    this.threadCwd.set(response.thread.id, response.thread.cwd);
     this.loadedThreads.add(response.thread.id);
     return this.toConversationSummary(response.thread, repositoryId);
   }
@@ -79,9 +88,10 @@ export class CodexManager {
       sortDirection: "desc",
       sourceKinds: ["cli", "vscode", "appServer"],
     });
-    return response.data.map((thread) =>
-      this.toConversationSummary(thread, repositoryId),
-    );
+    return response.data.map((thread) => {
+      this.threadCwd.set(thread.id, thread.cwd);
+      return this.toConversationSummary(thread, repositoryId);
+    });
   }
 
   async getConversationDetail(
@@ -94,13 +104,19 @@ export class CodexManager {
     await this.client.ensureStarted();
     const { thread } = await this.client.readThread({ threadId });
     this.conversationIdByThread.set(thread.id, thread.id);
+    this.threadCwd.set(thread.id, thread.cwd);
     return {
       conversation: this.toConversationSummary(thread, repositoryId),
-      timeline: await this.readTimeline(thread.id),
+      timeline: await this.readTimeline(thread.id, thread.cwd),
     };
   }
 
-  private async readTimeline(threadId: string): Promise<TimelineItem[]> {
+  private async readTimeline(
+    threadId: string,
+    cwd?: string,
+  ): Promise<TimelineItem[]> {
+    if (cwd) this.threadCwd.set(threadId, cwd);
+    const assetCwd = this.threadCwd.get(threadId);
     if (this.itemListingSupported !== false) {
       try {
         const items = await this.listAllItems(threadId);
@@ -109,7 +125,13 @@ export class CodexManager {
           toTimelineItem(entry.item, entry.turnId, {
             startedAtMs: entry.startedAtMs ?? undefined,
             completedAtMs: entry.completedAtMs ?? undefined,
-          }),
+          }, assetCwd
+            ? {
+                conversationId: threadId,
+                cwd: assetCwd,
+                registry: this.assets,
+              }
+            : undefined),
         );
       } catch (error) {
         if (!isUnsupportedMethodError(error)) throw error;
@@ -135,7 +157,13 @@ export class CodexManager {
           startedAtMs:
             item.startedAtMs ?? turnStartedAtMs,
           completedAtMs: item.completedAtMs ?? turnCompletedAtMs,
-        });
+        }, assetCwd
+          ? {
+              conversationId: threadId,
+              cwd: assetCwd,
+              registry: this.assets,
+            }
+          : undefined);
       }),
     );
   }
@@ -147,6 +175,7 @@ export class CodexManager {
     await this.client.ensureStarted();
     const { thread } = await this.client.readThread({ threadId });
     this.conversationIdByThread.set(thread.id, thread.id);
+    this.threadCwd.set(thread.id, thread.cwd);
     return this.toConversationSummary(thread, repositoryId);
   }
 
@@ -155,6 +184,7 @@ export class CodexManager {
     text: string,
   ) {
     await this.client.ensureStarted();
+    this.threadCwd.set(conversation.codexThreadId, conversation.worktreePath);
     if (!this.loadedThreads.has(conversation.codexThreadId)) {
       await this.client.resumeThread({
         threadId: conversation.codexThreadId,
@@ -166,6 +196,10 @@ export class CodexManager {
       this.conversationIdByThread.set(
         conversation.codexThreadId,
         conversation.codexThreadId,
+      );
+      this.threadCwd.set(
+        conversation.codexThreadId,
+        conversation.worktreePath,
       );
       this.loadedThreads.add(conversation.codexThreadId);
     }
@@ -245,7 +279,34 @@ export class CodexManager {
       items.push(...page.data);
       cursor = page.nextCursor;
     } while (cursor);
-    return items;
+    const deferredByTurn = new Map<string, string[]>();
+    for (const entry of items) {
+      if (!entry.outputDeferred) continue;
+      const ids = deferredByTurn.get(entry.turnId) ?? [];
+      ids.push(entry.item.id);
+      deferredByTurn.set(entry.turnId, ids);
+    }
+    if (!deferredByTurn.size) return items;
+
+    const completeItems = new Map<string, CodexV2.ThreadItemEntry>();
+    for (const [turnId, itemIds] of deferredByTurn) {
+      try {
+        const response = await this.client.readThreadItems({
+          threadId,
+          turnId,
+          itemIds,
+        });
+        for (const entry of response.data) {
+          completeItems.set(`${entry.turnId}\0${entry.item.id}`, entry);
+        }
+      } catch {
+        // Older app-server versions can omit deferred outputs.
+      }
+    }
+    return items.map(
+      (entry) =>
+        completeItems.get(`${entry.turnId}\0${entry.item.id}`) ?? entry,
+    );
   }
 
   private toConversationSummary(
@@ -270,6 +331,27 @@ export class CodexManager {
     };
   }
 
+  private timelineItemFor(
+    threadId: string,
+    item: CodexV2.ThreadItem,
+    turnId: string,
+    lifecycle: { startedAtMs?: number; completedAtMs?: number },
+  ): TimelineItem {
+    const cwd = this.threadCwd.get(threadId);
+    return toTimelineItem(
+      item,
+      turnId,
+      lifecycle,
+      cwd
+        ? {
+            conversationId: threadId,
+            cwd,
+            registry: this.assets,
+          }
+        : undefined,
+    );
+  }
+
   private handleNotification(notification: CodexNotification): void {
     const params = notification.params as Record<string, unknown> | undefined;
     if (!params?.threadId) return;
@@ -283,9 +365,14 @@ export class CodexManager {
         type: "timeline.item",
         conversationId,
         payload: {
-          item: toTimelineItem(item, String(params.turnId ?? ""), {
-            startedAtMs: Number(params.startedAtMs ?? 0),
-          }),
+          item: this.timelineItemFor(
+            threadId,
+            item,
+            String(params.turnId ?? ""),
+            {
+              startedAtMs: Number(params.startedAtMs ?? 0),
+            },
+          ),
         },
       });
       return;
@@ -297,12 +384,17 @@ export class CodexManager {
         type: "timeline.item",
         conversationId,
         payload: {
-          item: toTimelineItem(item, String(params.turnId ?? ""), {
-            startedAtMs: Number(params.startedAtMs ?? item.startedAtMs ?? 0),
-            completedAtMs: Number(
-              params.completedAtMs ?? item.completedAtMs ?? Date.now(),
-            ),
-          }),
+          item: this.timelineItemFor(
+            threadId,
+            item,
+            String(params.turnId ?? ""),
+            {
+              startedAtMs: Number(params.startedAtMs ?? item.startedAtMs ?? 0),
+              completedAtMs: Number(
+                params.completedAtMs ?? item.completedAtMs ?? Date.now(),
+              ),
+            },
+          ),
         },
       });
       return;

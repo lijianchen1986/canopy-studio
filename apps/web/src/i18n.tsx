@@ -284,6 +284,10 @@ const zh = {
   contextCompacted: "上下文已压缩",
   viewedImage: "查看了图片",
   generatedImage: "生成了图片",
+  openAsset: "打开",
+  downloadAsset: "下载",
+  sourceAsset: "来源文件",
+  generatedImageUnavailable: "图片内容当前不可用",
   subAgent: "子代理活动",
 } satisfies Record<string, string>;
 
@@ -580,6 +584,10 @@ const en: Record<TranslationKey, string> = {
   contextCompacted: "Context compacted",
   viewedImage: "Viewed image",
   generatedImage: "Generated image",
+  openAsset: "Open",
+  downloadAsset: "Download",
+  sourceAsset: "Source file",
+  generatedImageUnavailable: "Image content is unavailable",
   subAgent: "Sub-agent activity",
 };
 
