@@ -136,6 +136,42 @@ function sha256File(filePath) {
   });
 }
 
+function finiteNonNegative(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+function normalizeUpdateProgress(value, previousBytesPerSecond) {
+  const rawPercent = Number(value?.percent);
+  const progress = Number.isFinite(rawPercent)
+    ? Math.max(0, Math.min(100, Math.round(rawPercent)))
+    : 0;
+  const transferredBytes = finiteNonNegative(value?.transferred);
+  const totalBytes = finiteNonNegative(value?.total);
+  const currentBytesPerSecond = finiteNonNegative(value?.bytesPerSecond);
+  const previousSpeed = finiteNonNegative(previousBytesPerSecond);
+  const bytesPerSecond =
+    currentBytesPerSecond === null
+      ? null
+      : previousSpeed === null
+        ? currentBytesPerSecond
+        : previousSpeed * 0.65 + currentBytesPerSecond * 0.35;
+  const etaSeconds =
+    totalBytes === null ||
+    transferredBytes === null ||
+    bytesPerSecond === null ||
+    bytesPerSecond <= 0
+      ? null
+      : Math.ceil(Math.max(0, totalBytes - transferredBytes) / bytesPerSecond);
+  return {
+    progress,
+    transferredBytes,
+    totalBytes,
+    bytesPerSecond,
+    etaSeconds,
+  };
+}
+
 function readPublicKey(filePath) {
   return crypto.createPublicKey(fs.readFileSync(path.resolve(filePath)));
 }
@@ -143,6 +179,7 @@ function readPublicKey(filePath) {
 module.exports = {
   compareVersions,
   isAllowedUpdateUrl,
+  normalizeUpdateProgress,
   normalizeUpdateBaseUrl,
   parseVersion,
   readPublicKey,

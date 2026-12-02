@@ -453,13 +453,25 @@ button {
 .sidebar-meta {
   display: flex;
   min-width: 0;
+  flex: 1;
   align-items: center;
+  justify-content: flex-end;
   gap: 3px;
   margin-left: auto;
 }
 
+.sidebar-version-control {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+}
+
 .sidebar-version-button {
   display: inline-flex;
+  width: 100%;
   min-width: 0;
   align-items: center;
   gap: 4px;
@@ -471,6 +483,12 @@ button {
   cursor: pointer;
   font-size: inherit;
   white-space: nowrap;
+}
+
+.sidebar-version-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidebar-version-button:hover:not(:disabled) {
@@ -488,6 +506,231 @@ button {
 
 .sidebar-version-waiting {
   color: #dbb875;
+}
+
+.sidebar-version-checking,
+.sidebar-version-downloading,
+.sidebar-version-verifying,
+.sidebar-version-installing {
+  color: var(--accent);
+}
+
+.sidebar-version-error {
+  color: var(--danger);
+}
+
+.sidebar-update-progress {
+  height: 2px;
+  overflow: hidden;
+  margin: 1px 5px 0;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.sidebar-update-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.sidebar-version-error .sidebar-update-progress > span {
+  background: var(--danger);
+}
+
+.sidebar-update-popover {
+  position: absolute;
+  z-index: 80;
+  left: 0;
+  bottom: calc(100% + 10px);
+  width: min(310px, calc(100vw - 24px));
+  max-height: min(420px, calc(100vh - 70px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel-raised);
+  box-shadow: 0 22px 65px rgba(0, 0, 0, 0.42);
+  color: var(--text);
+  font-size: 10px;
+  white-space: normal;
+}
+
+.sidebar-update-popover-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sidebar-update-popover-header > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sidebar-update-popover-header span {
+  color: var(--muted);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sidebar-update-popover-header strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-update-popover-header .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.sidebar-update-popover-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 13px;
+  padding: 9px 10px;
+  border: 1px solid rgba(141, 216, 174, 0.13);
+  border-radius: 8px;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.sidebar-update-popover-state > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.sidebar-update-popover-state > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-update-popover-state strong {
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 620;
+  line-height: 1.45;
+}
+
+.sidebar-update-popover-state span {
+  color: var(--muted-strong);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.sidebar-update-popover-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 12px;
+}
+
+.sidebar-update-popover-progress > span {
+  overflow: hidden;
+  color: var(--muted-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-update-popover-progress > strong {
+  color: var(--accent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-update-progress-track {
+  grid-column: 1 / -1;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.sidebar-update-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-bright));
+  transition: width 220ms ease;
+}
+
+.sidebar-update-facts {
+  display: grid;
+  gap: 7px;
+  margin: 13px 0 0;
+}
+
+.sidebar-update-facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sidebar-update-facts dt {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.sidebar-update-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted-strong);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-update-notes {
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-update-notes summary {
+  color: var(--muted-strong);
+  cursor: pointer;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.sidebar-update-notes p {
+  max-height: 120px;
+  overflow-y: auto;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.sidebar-update-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 13px;
+}
+
+.sidebar-update-popover-actions > span {
+  color: var(--muted);
+  font-size: 8.8px;
+  line-height: 1.45;
 }
 
 .main-panel {
@@ -3119,7 +3362,8 @@ button {
   transform: none;
 }
 
-.primary-button.compact {
+.primary-button.compact,
+.secondary-button.compact {
   min-height: 34px;
   padding: 7px 12px;
 }
@@ -4229,6 +4473,12 @@ button {
 }
 
 @media (max-width: 760px) {
+  .sidebar-update-popover {
+    right: auto;
+    left: 0;
+    width: min(280px, calc(100vw - 128px));
+  }
+
   .mobile-only {
     display: grid;
   }

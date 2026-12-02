@@ -1743,83 +1743,378 @@ function LanguageSwitcher() {
   );
 }
 
+function formatUpdateBytes(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "";
+  if (value < 1024) return `${Math.round(value)} B`;
+  const units = ["KB", "MB", "GB"];
+  let amount = value / 1024;
+  let unitIndex = 0;
+  while (amount >= 1024 && unitIndex < units.length - 1) {
+    amount /= 1024;
+    unitIndex += 1;
+  }
+  return `${amount >= 100 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unitIndex]}`;
+}
+
+function formatUpdateDuration(seconds: number, language: Language): string {
+  if (seconds < 60) {
+    return language === "zh" ? `${seconds} 秒` : `${seconds}s`;
+  }
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) {
+    return language === "zh" ? `${minutes} 分钟` : `${minutes} min`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  if (language === "zh") {
+    return remainingMinutes
+      ? `${hours} 小时 ${remainingMinutes} 分钟`
+      : `${hours} 小时`;
+  }
+  return remainingMinutes
+    ? `${hours} hr ${remainingMinutes} min`
+    : `${hours} hr`;
+}
+
 function SidebarVersion({ fallbackVersion }: { fallbackVersion?: string }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [status, setStatus] = useState<CanopyStudioUpdateStatus | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [upToDateNotice, setUpToDateNotice] = useState(false);
+  const controlRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const updates = window.canopyStudio?.updates;
 
   useEffect(() => {
     if (!updates) return;
     let active = true;
+    let lastState: CanopyStudioUpdateState | null = null;
+    let noticeTimer: number | undefined;
+    const rememberState = (next: CanopyStudioUpdateStatus) => {
+      if (next.state === "up-to-date" && lastState === "checking") {
+        setUpToDateNotice(true);
+        if (noticeTimer) window.clearTimeout(noticeTimer);
+        noticeTimer = window.setTimeout(() => {
+          if (active) setUpToDateNotice(false);
+        }, 3_500);
+      } else if (next.state !== "up-to-date") {
+        if (noticeTimer) window.clearTimeout(noticeTimer);
+        noticeTimer = undefined;
+        setUpToDateNotice(false);
+      }
+      lastState = next.state;
+    };
     void updates
       .getStatus()
       .then((next) => {
-        if (active && next) setStatus(next);
+        if (active && next) {
+          setStatus(next);
+          rememberState(next);
+        }
       })
       .catch(() => undefined);
     const unsubscribe = updates.onStatus((next) => {
-      if (active) setStatus(next);
+      if (!active) return;
+      setStatus(next);
+      rememberState(next);
     });
     return () => {
       active = false;
+      if (noticeTimer) window.clearTimeout(noticeTimer);
       unsubscribe();
     };
   }, [updates]);
+
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const focusFrame = window.requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+    const closeOnOutsidePointer = (event: globalThis.PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !controlRef.current?.contains(event.target)
+      ) {
+        setDetailsOpen(false);
+      }
+    };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setDetailsOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [detailsOpen]);
 
   const version = status?.currentVersion ?? fallbackVersion ?? "0.1.0";
   if (!updates) {
     return <span className="sidebar-version">v{version}</span>;
   }
 
+  const state = status?.state ?? "idle";
+  const availableVersion = status?.availableVersion ?? "";
+  const targetVersion = availableVersion ? `v${availableVersion}` : "";
+  const progress = Math.round(status?.progress ?? 0);
   const busy =
-    status?.state === "checking" ||
-    status?.state === "downloading" ||
-    status?.state === "installing";
-  const ready = status?.state === "downloaded";
-  const deferred = status?.state === "deferred";
-  const disabled = status?.state === "disabled";
+    state === "checking" ||
+    state === "downloading" ||
+    state === "verifying" ||
+    state === "installing";
+  const ready = state === "downloaded";
+  const deferred = state === "deferred";
+  const disabled = state === "disabled";
+  const indeterminate =
+    state === "checking" || state === "verifying" || state === "installing";
   const label = busy
-    ? status?.state === "downloading"
-      ? t("downloadingUpdate", {
-          progress: Math.round(status.progress ?? 0),
-        })
-      : status?.state === "installing"
-        ? t("installingUpdate")
-        : t("checkingForUpdates")
+    ? state === "downloading"
+      ? progress > 0 || (status?.transferredBytes ?? 0) > 0
+        ? t("updateDownloadingCompact", {
+            version: targetVersion,
+            progress,
+          })
+        : t("updatePreparingDownload")
+      : state === "verifying"
+        ? t("verifyingUpdate")
+        : state === "installing"
+          ? t("installingUpdate")
+          : t("checkingForUpdates")
     : ready
-      ? t("updateReady", { version: status?.availableVersion ?? "" })
+      ? t("updateReadyCompact", { version: targetVersion })
+      : deferred
+        ? t("updateDeferredCompact", { version: targetVersion })
+        : disabled
+          ? t("updatesNotConfigured")
+          : state === "error"
+            ? t("updateFailedCompact")
+            : state === "up-to-date" && upToDateNotice
+              ? t("upToDateCompact")
+              : `v${version}`;
+  const detailedLabel = busy
+    ? state === "downloading"
+      ? progress > 0 || (status?.transferredBytes ?? 0) > 0
+        ? t("downloadingUpdate", { progress })
+        : t("updatePreparingDownload")
+      : state === "verifying"
+        ? t("verifyingUpdate")
+        : state === "installing"
+          ? t("installingUpdate")
+          : t("checkingForUpdates")
+    : ready
+      ? t("updateReady", { version: targetVersion })
       : deferred
         ? t("updateDeferred")
         : disabled
           ? t("updatesNotConfigured")
-          : status?.state === "error"
+          : state === "error"
             ? t("updateFailed")
-            : status?.state === "up-to-date"
+            : state === "up-to-date"
               ? t("upToDate")
               : t("checkForUpdates");
+  const hasProgress =
+    status?.progress !== null &&
+    ["downloading", "verifying", "deferred", "downloaded", "installing"].includes(
+      state,
+    );
+  const downloadedBytes = formatUpdateBytes(status?.transferredBytes ?? null);
+  const totalBytes = formatUpdateBytes(status?.totalBytes ?? null);
+  const transferLabel = totalBytes
+    ? `${downloadedBytes || "0 B"} / ${totalBytes}`
+    : downloadedBytes;
+  const speedLabel = formatUpdateBytes(status?.bytesPerSecond ?? null);
+  const remainingSeconds =
+    typeof status?.etaSeconds === "number"
+      ? Math.max(0, Math.round(status.etaSeconds))
+      : null;
+
+  const handlePrimaryAction = () => {
+    if (disabled) return;
+    if (ready) {
+      void updates.install();
+      return;
+    }
+    if (busy || deferred) {
+      setDetailsOpen((open) => !open);
+      return;
+    }
+    void updates.check();
+  };
 
   return (
-    <button
-      type="button"
-      className={`sidebar-version sidebar-version-button ${
-        ready ? "sidebar-version-ready" : deferred ? "sidebar-version-waiting" : ""
-      }`}
-      onClick={() => {
-        if (busy || disabled) return;
-        if (ready) {
-          void updates.install();
-        } else {
-          void updates.check();
-        }
-      }}
-      disabled={busy || disabled}
-      title={label}
-      aria-label={label}
+    <div
+      className={`sidebar-version-control sidebar-version-${state}`}
+      ref={controlRef}
     >
-      {busy && <LoaderCircle size={11} className="spin" />}
-      {ready && <RefreshCw size={11} />}
-      <span>{ready ? `v${status?.availableVersion}` : `v${version}`}</span>
-    </button>
+      <button
+        type="button"
+        className={`sidebar-version sidebar-version-button ${
+          ready ? "sidebar-version-ready" : deferred ? "sidebar-version-waiting" : ""
+        }`}
+        onClick={handlePrimaryAction}
+        disabled={disabled}
+        title={detailedLabel}
+        aria-label={detailedLabel}
+        aria-haspopup={busy || deferred ? "dialog" : undefined}
+        aria-expanded={busy || deferred ? detailsOpen : undefined}
+      >
+        {indeterminate && <LoaderCircle size={11} className="spin" />}
+        {ready && <RefreshCw size={11} />}
+        {state === "error" && <AlertCircle size={11} />}
+        <span className="sidebar-version-label" aria-live="polite">
+          {label}
+        </span>
+      </button>
+      {hasProgress && (
+        <div
+          className="sidebar-update-progress"
+          role="progressbar"
+          aria-label={detailedLabel}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progress}
+          aria-valuetext={`${progress}%`}
+        >
+          <span style={{ width: `${progress}%` }} />
+        </div>
+      )}
+      {detailsOpen && (
+        <section
+          className="sidebar-update-popover"
+          role="dialog"
+          aria-label={t("updateDetails")}
+        >
+          <header className="sidebar-update-popover-header">
+            <div>
+              <span>{t("updateDetails")}</span>
+              <strong>
+                Canopy Studio {targetVersion || `v${version}`}
+              </strong>
+            </div>
+            <button
+              type="button"
+              className="icon-button compact"
+              ref={closeButtonRef}
+              onClick={() => setDetailsOpen(false)}
+              title={t("closeUpdateDetails")}
+              aria-label={t("closeUpdateDetails")}
+            >
+              <X size={13} />
+            </button>
+          </header>
+
+          <div className="sidebar-update-popover-state">
+            {indeterminate && <LoaderCircle size={14} className="spin" />}
+            <div>
+              <strong>{detailedLabel}</strong>
+              {state === "downloading" && (
+                <span>{t("updateBackgroundHint")}</span>
+              )}
+              {state === "error" && status?.message && (
+                <span>{status.message}</span>
+              )}
+            </div>
+          </div>
+
+          {hasProgress && (
+            <div className="sidebar-update-popover-progress">
+              {state === "downloading" && !indeterminate ? (
+                <span>{t("downloadingUpdate", { progress })}</span>
+              ) : (
+                <span>{detailedLabel}</span>
+              )}
+              <strong>{progress}%</strong>
+              <div
+                className="sidebar-update-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progress}
+              >
+                <span style={{ width: `${progress}%` }} />
+              </div>
+            </div>
+          )}
+
+          <dl className="sidebar-update-facts">
+            <div>
+              <dt>{t("updateCurrentVersion")}</dt>
+              <dd>v{version}</dd>
+            </div>
+            {targetVersion && (
+              <div>
+                <dt>{t("updateTargetVersion")}</dt>
+                <dd>{targetVersion}</dd>
+              </div>
+            )}
+            {transferLabel && state === "downloading" && (
+              <div>
+                <dt>{t("updateDownloaded")}</dt>
+                <dd>{transferLabel}</dd>
+              </div>
+            )}
+            {speedLabel && state === "downloading" && (
+              <div>
+                <dt>{t("updateDownloadSpeed")}</dt>
+                <dd>{speedLabel}/s</dd>
+              </div>
+            )}
+            {remainingSeconds !== null && state === "downloading" && (
+              <div>
+                <dt>{t("updateRemaining")}</dt>
+                <dd>
+                  {t("updateRemainingValue", {
+                    time: formatUpdateDuration(remainingSeconds, language),
+                  })}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {status?.notes && (
+            <details className="sidebar-update-notes">
+              <summary>{t("updateReleaseNotes")}</summary>
+              <p>{status.notes}</p>
+            </details>
+          )}
+
+          {(ready || state === "error" || state === "up-to-date") && (
+            <footer className="sidebar-update-popover-actions">
+              {ready && (
+                <button
+                  type="button"
+                  className="primary-button compact"
+                  onClick={() => void updates.install()}
+                >
+                  <RefreshCw size={13} />
+                  {t("restartAndUpdate")}
+                </button>
+              )}
+              {state === "error" && (
+                <button
+                  type="button"
+                  className="primary-button compact"
+                  onClick={() => void updates.check()}
+                >
+                  {t("updateRetry")}
+                </button>
+              )}
+              {state === "up-to-date" && (
+                <button
+                  type="button"
+                  className="secondary-button compact"
+                  onClick={() => void updates.check()}
+                >
+                  {t("updateCheckAgain")}
+                </button>
+              )}
+            </footer>
+          )}
+        </section>
+      )}
+    </div>
   );
 }
 

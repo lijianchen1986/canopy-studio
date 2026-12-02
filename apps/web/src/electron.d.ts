@@ -7,6 +7,7 @@ declare global {
     | "checking"
     | "up-to-date"
     | "downloading"
+    | "verifying"
     | "deferred"
     | "downloaded"
     | "installing"
@@ -17,6 +18,11 @@ declare global {
     currentVersion: string;
     availableVersion: string | null;
     progress: number | null;
+    transferredBytes: number | null;
+    totalBytes: number | null;
+    bytesPerSecond: number | null;
+    etaSeconds: number | null;
+    notes: string;
     message: string;
     updatedAt?: string;
   }

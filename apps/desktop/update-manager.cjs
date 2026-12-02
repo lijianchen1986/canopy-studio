@@ -6,6 +6,7 @@ const { autoUpdater } = require("electron-updater");
 const {
   compareVersions,
   normalizeUpdateBaseUrl,
+  normalizeUpdateProgress,
   readPublicKey,
   resolveUpdateUrl,
   sha256File,
@@ -15,6 +16,7 @@ const {
 
 const DEFAULT_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 const SAFE_RESTART_POLL_MS = 60_000;
+const PROGRESS_UPDATE_INTERVAL_MS = 250;
 
 function baseStatus(currentVersion, enabled) {
   return {
@@ -22,6 +24,11 @@ function baseStatus(currentVersion, enabled) {
     currentVersion,
     availableVersion: null,
     progress: null,
+    transferredBytes: null,
+    totalBytes: null,
+    bytesPerSecond: null,
+    etaSeconds: null,
+    notes: "",
     message: enabled ? "" : "Update server is not configured.",
   };
 }
@@ -36,6 +43,9 @@ class UpdateManager {
     this.installPreparing = false;
     this.timer = null;
     this.safeRestartTimer = null;
+    this.progressTimer = null;
+    this.pendingProgress = null;
+    this.lastProgressBroadcastAt = 0;
     this.configureUpdater();
   }
 
@@ -44,12 +54,54 @@ class UpdateManager {
   }
 
   setStatus(patch) {
+    const nextState = patch.state ?? this.status.state;
+    if (nextState !== "downloading") {
+      this.clearQueuedProgress();
+    }
     this.status = {
       ...this.status,
       ...patch,
       updatedAt: new Date().toISOString(),
     };
     this.options.onStatus?.(this.getStatus());
+  }
+
+  clearQueuedProgress() {
+    if (this.progressTimer) clearTimeout(this.progressTimer);
+    this.progressTimer = null;
+    this.pendingProgress = null;
+  }
+
+  queueProgress(progress) {
+    if (this.status.state !== "downloading") return;
+    this.pendingProgress = normalizeUpdateProgress(
+      progress,
+      this.status.bytesPerSecond,
+    );
+    const elapsed = Date.now() - this.lastProgressBroadcastAt;
+    const delay = Math.max(0, PROGRESS_UPDATE_INTERVAL_MS - elapsed);
+    if (delay === 0 || this.pendingProgress.progress >= 100) {
+      this.flushQueuedProgress();
+      return;
+    }
+    if (this.progressTimer) return;
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = null;
+      this.flushQueuedProgress();
+    }, delay);
+    this.progressTimer.unref?.();
+  }
+
+  flushQueuedProgress() {
+    const progress = this.pendingProgress;
+    this.clearQueuedProgress();
+    if (!progress || this.status.state !== "downloading") return;
+    this.lastProgressBroadcastAt = Date.now();
+    this.setStatus({
+      state: "downloading",
+      ...progress,
+      message: "Downloading update.",
+    });
   }
 
   configureUpdater() {
@@ -82,7 +134,12 @@ class UpdateManager {
       this.setStatus({
         state: "downloading",
         availableVersion: info.version,
-        progress: null,
+        progress: 0,
+        transferredBytes: 0,
+        totalBytes: null,
+        bytesPerSecond: null,
+        etaSeconds: null,
+        notes: this.manifest?.notes ?? "",
         message: "Downloading update.",
       });
     });
@@ -92,16 +149,17 @@ class UpdateManager {
           state: "up-to-date",
           availableVersion: null,
           progress: null,
+          transferredBytes: null,
+          totalBytes: null,
+          bytesPerSecond: null,
+          etaSeconds: null,
+          notes: "",
           message: "Canopy Studio is up to date.",
         });
       }
     });
     autoUpdater.on("download-progress", (progress) => {
-      this.setStatus({
-        state: "downloading",
-        progress: Math.max(0, Math.min(100, Math.round(progress.percent))),
-        message: "Downloading update.",
-      });
+      this.queueProgress(progress);
     });
     autoUpdater.on("update-downloaded", (event) => {
       void this.handleDownloaded(event);
@@ -157,6 +215,11 @@ class UpdateManager {
     this.setStatus({
       state: "checking",
       progress: null,
+      transferredBytes: null,
+      totalBytes: null,
+      bytesPerSecond: null,
+      etaSeconds: null,
+      notes: "",
       message: manual ? "Checking for updates." : "",
     });
     try {
@@ -176,6 +239,11 @@ class UpdateManager {
           state: "up-to-date",
           availableVersion: null,
           progress: null,
+          transferredBytes: null,
+          totalBytes: null,
+          bytesPerSecond: null,
+          etaSeconds: null,
+          notes: "",
           message: "Canopy Studio is up to date.",
         });
         return this.getStatus();
@@ -185,6 +253,11 @@ class UpdateManager {
         state: "downloading",
         availableVersion: manifest.version,
         progress: 0,
+        transferredBytes: 0,
+        totalBytes: null,
+        bytesPerSecond: null,
+        etaSeconds: null,
+        notes: manifest.notes,
         message: "Downloading update.",
       });
       await autoUpdater.checkForUpdates();
@@ -209,6 +282,15 @@ class UpdateManager {
       if (event.version !== this.manifest.version) {
         throw new Error("The downloaded update version does not match the manifest.");
       }
+      this.setStatus({
+        state: "verifying",
+        availableVersion: this.manifest.version,
+        progress: 100,
+        bytesPerSecond: null,
+        etaSeconds: 0,
+        notes: this.manifest.notes,
+        message: "Verifying the downloaded update.",
+      });
       const actual = await sha256File(event.downloadedFile);
       if (actual !== this.manifest.sha256) {
         try {
@@ -245,7 +327,10 @@ class UpdateManager {
       this.setStatus({
         state: "deferred",
         availableVersion: this.manifest.version,
-        progress: null,
+        progress: 100,
+        bytesPerSecond: null,
+        etaSeconds: 0,
+        notes: this.manifest.notes,
         message: "Waiting for active tasks to finish.",
       });
       if (!this.safeRestartTimer) {
@@ -262,6 +347,9 @@ class UpdateManager {
       state: "downloaded",
       availableVersion: this.manifest.version,
       progress: 100,
+      bytesPerSecond: null,
+      etaSeconds: 0,
+      notes: this.manifest.notes,
       message: "Ready to restart and install.",
     });
     if (!this.readyDialogShown) {
@@ -282,6 +370,9 @@ class UpdateManager {
     this.installPreparing = true;
     this.setStatus({
       state: "installing",
+      progress: 100,
+      bytesPerSecond: null,
+      etaSeconds: 0,
       message: "Preparing to restart and install.",
     });
     try {
