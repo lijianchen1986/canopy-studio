@@ -2493,6 +2493,15 @@ function ChatPanel({
     () => buildConversationView(events, t),
     [events, t],
   );
+  const turnsWithAgentMessages = useMemo(
+    () =>
+      new Set(
+        view.timeline.flatMap((item) =>
+          item.type === "agentMessage" ? [item.turnId] : [],
+        ),
+      ),
+    [view.timeline],
+  );
   const activeTurnId = view.activeTurnId;
   const running = Boolean(activeTurnId);
 
@@ -3180,6 +3189,10 @@ function ChatPanel({
                 conversation?.id ?? session.conversationId ?? null
               }
               repositoryId={session.repositoryId}
+              showOrphanProcessToggle={
+                item.type === "userMessage" &&
+                !turnsWithAgentMessages.has(item.turnId)
+              }
             />
           ))}
 
@@ -3735,41 +3748,35 @@ function activityLabel(
   return label;
 }
 
-function TimelineItemView({
-  item,
+function ExecutionProcessView({
   conversationId,
+  turnId,
+  excludeItemId,
   repositoryId,
-  showProcessToggle = true,
 }: {
-  item: TimelineItem;
   conversationId: string | null;
+  turnId: string;
+  excludeItemId: string;
   repositoryId: string;
-  showProcessToggle?: boolean;
 }) {
   const { t } = useI18n();
-  const [detailItem, setDetailItem] = useState<TimelineItem | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [processItems, setProcessItems] = useState<TimelineItem[]>([]);
-  const [processOpen, setProcessOpen] = useState(false);
-  const [processLoaded, setProcessLoaded] = useState(false);
-  const [processLoading, setProcessLoading] = useState(false);
-  const [processError, setProcessError] = useState<string | null>(null);
-  const processToggleRef = useRef<HTMLButtonElement>(null);
+  const [items, setItems] = useState<TimelineItem[]>([]);
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setDetailItem(null);
-    setLoadingDetail(false);
-    setDetailError(null);
-    setProcessItems([]);
-    setProcessOpen(false);
-    setProcessLoaded(false);
-    setProcessLoading(false);
-    setProcessError(null);
-  }, [item.id]);
+    setItems([]);
+    setOpen(false);
+    setLoaded(false);
+    setLoading(false);
+    setError(null);
+  }, [conversationId, turnId, excludeItemId]);
 
-  const keepProcessScrollPosition = (update: () => void) => {
-    const scroll = processToggleRef.current?.closest<HTMLElement>(
+  const keepScrollPosition = (update: () => void) => {
+    const scroll = toggleRef.current?.closest<HTMLElement>(
       ".conversation-scroll",
     );
     const scrollTop = scroll?.scrollTop;
@@ -3785,67 +3792,138 @@ function TimelineItemView({
     });
   };
 
-  const loadExecutionProcess = async () => {
-    if (
-      !conversationId ||
-      processLoading ||
-      processLoaded ||
-      item.type !== "agentMessage"
-    ) {
-      return;
-    }
-    setProcessLoading(true);
-    setProcessError(null);
+  const load = async () => {
+    if (!conversationId || loading || loaded) return;
+    setLoading(true);
+    setError(null);
     try {
-      const items = new Map<string, TimelineItem>();
+      const processItems = new Map<string, TimelineItem>();
       const seenCursors = new Set<string>();
       let cursor: string | null = null;
       do {
         const page = await api.conversationTurnProcess(
           conversationId,
-          item.turnId,
+          turnId,
           { cursor, limit: 100 },
         );
         for (const processItem of page.timeline) {
           if (
-            processItem.id === item.id ||
+            processItem.id === excludeItemId ||
             processItem.type === "userMessage"
           ) {
             continue;
           }
-          items.set(processItem.id, processItem);
+          processItems.set(processItem.id, processItem);
         }
         cursor = page.nextCursor;
         if (cursor && seenCursors.has(cursor)) break;
         if (cursor) seenCursors.add(cursor);
       } while (cursor);
 
-      keepProcessScrollPosition(() => {
-        setProcessItems([...items.values()]);
-        setProcessLoaded(true);
-        setProcessOpen(true);
+      keepScrollPosition(() => {
+        setItems([...processItems.values()]);
+        setLoaded(true);
+        setOpen(true);
       });
-    } catch (error) {
-      setProcessError(
-        error instanceof Error ? error.message : t("loadConversationError"),
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : t("loadConversationError"),
       );
     } finally {
-      setProcessLoading(false);
+      setLoading(false);
     }
   };
 
-  const toggleExecutionProcess = () => {
-    if (processLoading) return;
-    if (processOpen) {
-      keepProcessScrollPosition(() => setProcessOpen(false));
+  const toggle = () => {
+    if (loading) return;
+    if (open) {
+      keepScrollPosition(() => setOpen(false));
       return;
     }
-    if (processLoaded) {
-      keepProcessScrollPosition(() => setProcessOpen(true));
+    if (loaded) {
+      keepScrollPosition(() => setOpen(true));
       return;
     }
-    void loadExecutionProcess();
+    void load();
   };
+
+  return (
+    <div className="execution-process-control">
+      <button
+        type="button"
+        className="execution-process-toggle"
+        ref={toggleRef}
+        onClick={toggle}
+        disabled={loading}
+        aria-expanded={open}
+      >
+        <Brain size={13} />
+        <span>
+          {loading
+            ? t("loadingExecutionProcess")
+            : open
+              ? t("collapseExecutionProcess")
+              : t("viewExecutionProcess")}
+        </span>
+        {loading ? (
+          <LoaderCircle size={12} className="spin" />
+        ) : (
+          <ChevronDown size={13} className="execution-process-chevron" />
+        )}
+      </button>
+      {error && (
+        <div className="timeline-detail-state timeline-detail-error">
+          {error}
+        </div>
+      )}
+      {open && !loading && (
+        <div className="execution-process">
+          {items.length ? (
+            items.map((processItem) => (
+              <TimelineItemView
+                item={processItem}
+                key={processItem.id}
+                conversationId={conversationId}
+                repositoryId={repositoryId}
+                showProcessToggle={false}
+              />
+            ))
+          ) : (
+            <div className="execution-process-empty">
+              {t("noExecutionProcess")}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TimelineItemView({
+  item,
+  conversationId,
+  repositoryId,
+  showProcessToggle = true,
+  showOrphanProcessToggle = false,
+}: {
+  item: TimelineItem;
+  conversationId: string | null;
+  repositoryId: string;
+  showProcessToggle?: boolean;
+  showOrphanProcessToggle?: boolean;
+}) {
+  const { t } = useI18n();
+  const [detailItem, setDetailItem] = useState<TimelineItem | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDetailItem(null);
+    setLoadingDetail(false);
+    setDetailError(null);
+  }, [item.id]);
 
   const loadDetails = async () => {
     if (
@@ -3883,6 +3961,16 @@ function TimelineItemView({
           <div className="message-role">{t("you")}</div>
           {item.text && <div className="user-message">{item.text}</div>}
           <TimelineAssets assets={item.assets} compact />
+          {showProcessToggle &&
+            showOrphanProcessToggle &&
+            item.summaryOnly === true && (
+              <ExecutionProcessView
+                conversationId={conversationId}
+                turnId={item.turnId}
+                excludeItemId={item.id}
+                repositoryId={repositoryId}
+              />
+            )}
         </div>
       </article>
     );
@@ -3899,57 +3987,12 @@ function TimelineItemView({
         <div className="message-body">
           <div className="message-role">{t("canopyStudio")}</div>
           {canShowExecutionProcess && (
-            <div className="execution-process-control">
-              <button
-                type="button"
-                className="execution-process-toggle"
-                ref={processToggleRef}
-                onClick={toggleExecutionProcess}
-                disabled={processLoading}
-                aria-expanded={processOpen}
-              >
-                <Brain size={13} />
-                <span>
-                  {processLoading
-                    ? t("loadingExecutionProcess")
-                    : processOpen
-                      ? t("collapseExecutionProcess")
-                      : t("viewExecutionProcess")}
-                </span>
-                {processLoading ? (
-                  <LoaderCircle size={12} className="spin" />
-                ) : (
-                  <ChevronDown
-                    size={13}
-                    className="execution-process-chevron"
-                  />
-                )}
-              </button>
-              {processError && (
-                <div className="timeline-detail-state timeline-detail-error">
-                  {processError}
-                </div>
-              )}
-              {processOpen && !processLoading && (
-                <div className="execution-process">
-                  {processItems.length ? (
-                    processItems.map((processItem) => (
-                      <TimelineItemView
-                        item={processItem}
-                        key={processItem.id}
-                        conversationId={conversationId}
-                        repositoryId={repositoryId}
-                        showProcessToggle={false}
-                      />
-                    ))
-                  ) : (
-                    <div className="execution-process-empty">
-                      {t("noExecutionProcess")}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            <ExecutionProcessView
+              conversationId={conversationId}
+              turnId={item.turnId}
+              excludeItemId={item.id}
+              repositoryId={repositoryId}
+            />
           )}
           <div className="markdown">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>
