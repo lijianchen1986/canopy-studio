@@ -43,6 +43,38 @@ input.on("line", (line) => {
     });
     return;
   }
+  if (message.method === "thread/turns/list") {
+    send({
+      id: message.id,
+      result: {
+        data: [
+          {
+            id: "turn-1",
+            rootTurnId: null,
+            items: [
+              {
+                type: "userMessage",
+                id: "user-1",
+                clientId: null,
+                content: [
+                  { type: "text", text: "hello", text_elements: [] },
+                ],
+              },
+            ],
+            itemsView: "full",
+            status: "completed",
+            error: null,
+            startedAt: 1,
+            completedAt: 2,
+            durationMs: 1_000,
+          },
+        ],
+        nextCursor: message.params.cursor ? null : "older-cursor",
+        backwardsCursor: "newer-cursor",
+      },
+    });
+    return;
+  }
   if (message.method === "turn/start") {
     send({
       id: message.id,

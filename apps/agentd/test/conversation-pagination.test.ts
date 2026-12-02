@@ -33,13 +33,13 @@ describe("conversation history pagination", () => {
 
     const response = await app.inject({
       method: "GET",
-      url: "/api/conversations/thread-1?repositoryId=repo-1&cursor=page%2B1&limit=15",
+      url: "/api/conversations/thread-1?repositoryId=repo-1&cursor=page%2B1&limit=5",
     });
 
     expect(response.statusCode).toBe(200);
     expect(getConversationDetail).toHaveBeenCalledWith("thread-1", "repo-1", {
       cursor: "page+1",
-      limit: 15,
+      limit: 5,
     });
     expect(response.json()).toMatchObject({
       olderCursor: "older-page",

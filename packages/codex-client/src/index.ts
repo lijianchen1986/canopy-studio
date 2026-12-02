@@ -276,6 +276,15 @@ export class CodexAppServerClient {
     );
   }
 
+  async listThreadTurns(
+    params: CodexV2.ThreadTurnsListParams,
+  ): Promise<CodexV2.ThreadTurnsListResponse> {
+    return this.request<CodexV2.ThreadTurnsListResponse>(
+      "thread/turns/list",
+      params,
+    );
+  }
+
   async readThreadItems(
     params: CodexV2.ThreadItemsReadParams,
   ): Promise<CodexV2.ThreadItemsReadResponse> {

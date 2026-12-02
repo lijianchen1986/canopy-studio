@@ -110,30 +110,39 @@ export class CodexManager {
     this.threadCwd.set(thread.id, thread.cwd);
     const conversation = this.toConversationSummary(thread, repositoryId);
     try {
-      const page = await this.client.listThreadItems({
-        threadId: thread.id,
-        cursor: options.cursor ?? null,
-        limit: Math.min(200, Math.max(1, options.limit ?? 100)),
-        sortDirection: "desc",
-      });
-      const timeline = [...page.data]
+      const exchangeLimit = Math.min(20, Math.max(1, options.limit ?? 5));
+      const turns: CodexV2.Turn[] = [];
+      let cursor = options.cursor ?? null;
+      let userMessages = 0;
+      let requests = 0;
+      while (requests < 20 && userMessages < exchangeLimit) {
+        const page = await this.client.listThreadTurns({
+          threadId: thread.id,
+          cursor,
+          limit: exchangeLimit - userMessages,
+          sortDirection: "desc",
+          itemsView: "summary",
+        });
+        if (!page.data.length) {
+          cursor = null;
+          break;
+        }
+        turns.push(...page.data);
+        requests += 1;
+        userMessages += page.data
+          .flatMap((turn) => turn.items)
+          .filter((item) => item.type === "userMessage").length;
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      const timeline = [...turns]
         .reverse()
-        .map((entry) =>
-          toTimelineItem(
-            entry.item,
-            entry.turnId,
-            {
-              startedAtMs: entry.startedAtMs ?? undefined,
-              completedAtMs: entry.completedAtMs ?? undefined,
-            },
-            this.assetContextFor(thread.id),
-          ),
-        );
+        .flatMap((turn) => this.timelineItemsForTurn(thread.id, turn));
       return {
         conversation,
         timeline,
-        olderCursor: page.nextCursor,
-        hasMore: Boolean(page.nextCursor),
+        olderCursor: cursor,
+        hasMore: Boolean(cursor),
       };
     } catch (error) {
       if (!isUnsupportedMethodError(error)) throw error;
@@ -144,6 +153,30 @@ export class CodexManager {
         hasMore: false,
       };
     }
+  }
+
+  private timelineItemsForTurn(
+    threadId: string,
+    turn: CodexV2.Turn,
+  ): TimelineItem[] {
+    const assetContext = this.assetContextFor(threadId);
+    const turnStartedAtMs =
+      typeof turn.startedAt === "number" ? turn.startedAt * 1_000 : undefined;
+    const turnCompletedAtMs =
+      typeof turn.completedAt === "number"
+        ? turn.completedAt * 1_000
+        : undefined;
+    return turn.items.map((item) =>
+      toTimelineItem(
+        item,
+        turn.id,
+        {
+          startedAtMs: item.startedAtMs ?? turnStartedAtMs,
+          completedAtMs: item.completedAtMs ?? turnCompletedAtMs,
+        },
+        assetContext,
+      ),
+    );
   }
 
   async getConversationItem(

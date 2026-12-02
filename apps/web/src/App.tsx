@@ -2223,7 +2223,7 @@ function ChatPanel({
         const detail = await api.conversation(
           conversationId,
           session.repositoryId,
-          { limit: 100 },
+          { limit: 5 },
         );
         if (disposed) return;
         loadedInitial = true;
@@ -2258,7 +2258,7 @@ function ChatPanel({
         const detail = await api.conversation(
           conversationId,
           session.repositoryId,
-          { limit: 100 },
+          { limit: 5 },
         );
         if (disposed || currentConnection !== connectionId) return;
         const latestEvents = mergeEvents(
@@ -2361,7 +2361,7 @@ function ChatPanel({
       const detail = await api.conversation(
         conversationId,
         session.repositoryId,
-        { cursor, limit: 100 },
+        { cursor, limit: 5 },
       );
       if (activeConversationIdRef.current !== conversationId) return;
       setConversation(detail.conversation);

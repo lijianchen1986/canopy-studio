@@ -42,6 +42,17 @@ describe("CodexAppServerClient", () => {
     });
 
     await client!.ensureStarted();
+    await expect(
+      client!.listThreadTurns({
+        threadId: "thread-1",
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "full",
+      }),
+    ).resolves.toMatchObject({
+      data: [{ id: "turn-1" }],
+      nextCursor: "older-cursor",
+    });
     const started = await client!.startThread({
       cwd: process.cwd(),
       approvalPolicy: "never",

@@ -356,9 +356,11 @@ export function registerConversationRoutes(
       cursor?: string;
       limit?: string;
     };
-    const limit = query.limit ? Number(query.limit) : 100;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-      return reply.code(400).send({ message: "Invalid history page size." });
+    const limit = query.limit ? Number(query.limit) : 5;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+      return reply
+        .code(400)
+        .send({ message: "Invalid conversation history size." });
     }
     try {
       return (await codex.getConversationDetail(
