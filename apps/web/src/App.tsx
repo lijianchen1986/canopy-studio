@@ -3755,7 +3755,7 @@ function TimelineItemView({
   const [processLoaded, setProcessLoaded] = useState(false);
   const [processLoading, setProcessLoading] = useState(false);
   const [processError, setProcessError] = useState<string | null>(null);
-  const replyAnchorRef = useRef<HTMLDivElement>(null);
+  const processToggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setDetailItem(null);
@@ -3768,12 +3768,20 @@ function TimelineItemView({
     setProcessError(null);
   }, [item.id]);
 
-  const preserveReplyPosition = (beforeTop: number | null) => {
+  const keepProcessScrollPosition = (update: () => void) => {
+    const scroll = processToggleRef.current?.closest<HTMLElement>(
+      ".conversation-scroll",
+    );
+    const scrollTop = scroll?.scrollTop;
+    const previousOverflowAnchor = scroll?.style.overflowAnchor;
+    if (scroll) scroll.style.overflowAnchor = "none";
+    update();
+    if (!scroll || scrollTop === undefined) return;
     requestAnimationFrame(() => {
-      const reply = replyAnchorRef.current;
-      const scroll = reply?.closest<HTMLElement>(".conversation-scroll");
-      if (!reply || !scroll || beforeTop === null) return;
-      scroll.scrollTop += reply.getBoundingClientRect().top - beforeTop;
+      scroll.scrollTop = scrollTop;
+      requestAnimationFrame(() => {
+        scroll.style.overflowAnchor = previousOverflowAnchor ?? "";
+      });
     });
   };
 
@@ -3812,12 +3820,11 @@ function TimelineItemView({
         if (cursor) seenCursors.add(cursor);
       } while (cursor);
 
-      const beforeTop =
-        replyAnchorRef.current?.getBoundingClientRect().top ?? null;
-      setProcessItems([...items.values()]);
-      setProcessLoaded(true);
-      setProcessOpen(true);
-      preserveReplyPosition(beforeTop);
+      keepProcessScrollPosition(() => {
+        setProcessItems([...items.values()]);
+        setProcessLoaded(true);
+        setProcessOpen(true);
+      });
     } catch (error) {
       setProcessError(
         error instanceof Error ? error.message : t("loadConversationError"),
@@ -3829,16 +3836,12 @@ function TimelineItemView({
 
   const toggleExecutionProcess = () => {
     if (processLoading) return;
-    const beforeTop =
-      replyAnchorRef.current?.getBoundingClientRect().top ?? null;
     if (processOpen) {
-      setProcessOpen(false);
-      preserveReplyPosition(beforeTop);
+      keepProcessScrollPosition(() => setProcessOpen(false));
       return;
     }
     if (processLoaded) {
-      setProcessOpen(true);
-      preserveReplyPosition(beforeTop);
+      keepProcessScrollPosition(() => setProcessOpen(true));
       return;
     }
     void loadExecutionProcess();
@@ -3900,6 +3903,7 @@ function TimelineItemView({
               <button
                 type="button"
                 className="execution-process-toggle"
+                ref={processToggleRef}
                 onClick={toggleExecutionProcess}
                 disabled={processLoading}
                 aria-expanded={processOpen}
@@ -3947,17 +3951,15 @@ function TimelineItemView({
               )}
             </div>
           )}
-          <div ref={replyAnchorRef}>
-            <div className="markdown">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {item.text}
-              </ReactMarkdown>
-            </div>
-            <TimelineAssets assets={item.assets} />
-            {item.status === "inProgress" && (
-              <span className="stream-caret" aria-label={t("running")} />
-            )}
+          <div className="markdown">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              {item.text}
+            </ReactMarkdown>
           </div>
+          <TimelineAssets assets={item.assets} />
+          {item.status === "inProgress" && (
+            <span className="stream-caret" aria-label={t("running")} />
+          )}
         </div>
       </article>
     );
