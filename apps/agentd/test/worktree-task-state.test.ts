@@ -26,4 +26,32 @@ describe("worktree task state", () => {
     expect(internals.loadedThreads.has("thread-1")).toBe(false);
     expect(internals.conversationIdByThread.has("thread-1")).toBe(false);
   });
+
+  it("archives an idle conversation and clears its in-memory mapping", async () => {
+    const archiveThread = vi.fn().mockResolvedValue({});
+    const manager = new CodexManager(vi.fn() as never);
+    const internals = manager as unknown as {
+      client: {
+        ensureStarted: ReturnType<typeof vi.fn>;
+        archiveThread: typeof archiveThread;
+      };
+      threadCwd: Map<string, string>;
+      loadedThreads: Set<string>;
+      conversationIdByThread: Map<string, string>;
+    };
+    internals.client = {
+      ensureStarted: vi.fn().mockResolvedValue(undefined),
+      archiveThread,
+    };
+    internals.threadCwd.set("thread-1", path.resolve("test-worktree"));
+    internals.loadedThreads.add("thread-1");
+    internals.conversationIdByThread.set("thread-1", "thread-1");
+
+    await manager.archiveConversation("thread-1");
+
+    expect(archiveThread).toHaveBeenCalledWith({ threadId: "thread-1" });
+    expect(internals.threadCwd.has("thread-1")).toBe(false);
+    expect(internals.loadedThreads.has("thread-1")).toBe(false);
+    expect(internals.conversationIdByThread.has("thread-1")).toBe(false);
+  });
 });

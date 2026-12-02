@@ -43,6 +43,13 @@ input.on("line", (line) => {
     });
     return;
   }
+  if (message.method === "thread/archive") {
+    send({
+      id: message.id,
+      result: {},
+    });
+    return;
+  }
   if (message.method === "thread/turns/list") {
     send({
       id: message.id,

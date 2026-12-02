@@ -267,6 +267,15 @@ export class CodexAppServerClient {
     return this.request<CodexV2.ThreadReadResponse>("thread/read", params);
   }
 
+  async archiveThread(
+    params: CodexV2.ThreadArchiveParams,
+  ): Promise<CodexV2.ThreadArchiveResponse> {
+    return this.request<CodexV2.ThreadArchiveResponse>(
+      "thread/archive",
+      params,
+    );
+  }
+
   async listThreadItems(
     params: CodexV2.ThreadItemsListParams,
   ): Promise<CodexV2.ThreadItemsListResponse> {

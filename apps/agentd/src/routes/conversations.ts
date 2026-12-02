@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
+  archiveConversationInputSchema,
   approvalDecisionSchema,
   createConversationInputSchema,
   selectConversationInputSchema,
@@ -378,6 +379,56 @@ export function registerConversationRoutes(
       });
     }
   });
+
+  app.post(
+    "/api/conversations/:id/archive",
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const input = archiveConversationInputSchema.parse(request.body);
+      const { repository, worktree } = await resolveWorktree(
+        store,
+        input.repositoryId,
+        input.worktreePath,
+      );
+      if (!repository || !worktree) {
+        return reply.code(404).send({ message: "Worktree not found." });
+      }
+
+      try {
+        const state = await withWorktreeLock(worktree.path, async () => {
+          const conversation = await codex.readConversation(
+            id,
+            repository.id,
+          );
+          if (
+            path.resolve(conversation.worktreePath) !==
+            path.resolve(worktree.path)
+          ) {
+            throw new Error(
+              "The conversation does not belong to this worktree.",
+            );
+          }
+          await codex.archiveConversation(id);
+          const preference = store.getWorktreePreference(worktree.path);
+          if (preference?.lastThreadId === id) {
+            saveCurrentConversation(worktree.path, null);
+          }
+          const next = await currentConversationState(
+            repository.id,
+            worktree.path,
+          );
+          publishConversationState(repository.id, worktree.path, next);
+          return next;
+        });
+        return state satisfies WorktreeConversationState;
+      } catch (error) {
+        return reply.code(409).send({
+          message:
+            error instanceof Error ? error.message : "Unable to archive conversation.",
+        });
+      }
+    },
+  );
 
   app.get(
     "/api/conversations/:id/items/:itemId",

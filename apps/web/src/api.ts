@@ -133,6 +133,18 @@ export const api = {
         }),
       },
     ),
+  archiveConversation: (
+    conversationId: string,
+    repositoryId: string,
+    worktreePath: string,
+  ) =>
+    request<WorktreeConversationState>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/archive`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repositoryId, worktreePath }),
+      },
+    ),
   conversation: (
     id: string,
     repositoryId: string,

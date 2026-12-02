@@ -427,6 +427,18 @@ export class CodexManager {
     return this.toConversationSummary(thread, repositoryId);
   }
 
+  async archiveConversation(threadId: string): Promise<void> {
+    await this.client.ensureStarted();
+    if (this.activeTurnCountForThread(threadId) > 0) {
+      throw new Error("对话仍在运行，不能归档。");
+    }
+    await this.client.archiveThread({ threadId });
+    this.loadedThreads.delete(threadId);
+    this.threadCwd.delete(threadId);
+    this.conversationIdByThread.delete(threadId);
+    this.draftConversations.delete(threadId);
+  }
+
   async startTurn(
     conversation: ConversationSummary,
     text: string,
@@ -501,6 +513,14 @@ export class CodexManager {
     for (const threadId of this.activeTurnThreads.values()) {
       const cwd = this.threadCwd.get(threadId);
       if (cwd && sameWorktreePath(cwd, worktreePath)) count += 1;
+    }
+    return count;
+  }
+
+  activeTurnCountForThread(threadId: string): number {
+    let count = 0;
+    for (const activeThreadId of this.activeTurnThreads.values()) {
+      if (activeThreadId === threadId) count += 1;
     }
     return count;
   }

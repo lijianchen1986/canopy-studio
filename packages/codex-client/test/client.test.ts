@@ -59,6 +59,9 @@ describe("CodexAppServerClient", () => {
       sandbox: "workspace-write",
     });
     expect(started.thread.id).toBe("thread-1");
+    await expect(
+      client!.archiveThread({ threadId: started.thread.id }),
+    ).resolves.toEqual({});
 
     await client!.startTurn({
       threadId: started.thread.id,

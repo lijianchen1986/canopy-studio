@@ -82,6 +82,12 @@ const zh = {
   newConversationError: "无法开始新对话。",
   conversationMenu: "对话菜单",
   recentConversations: "最近对话",
+  archiveConversation: "归档对话",
+  archiveConversationIn: "归档对话：{title}",
+  archiveConversationConfirm:
+    "归档后该对话会从最近对话列表中隐藏。是否继续？",
+  archiveConversationRunning: "对话仍在运行，不能归档",
+  archiveConversationError: "无法归档对话。",
   noConversationHistory: "暂无可选择的历史对话。",
   selectConversationError: "无法切换到该对话。",
   splitView: "分屏观察",
@@ -419,6 +425,13 @@ const en: Record<TranslationKey, string> = {
   newConversationError: "Unable to start a new conversation.",
   conversationMenu: "Conversation menu",
   recentConversations: "Recent conversations",
+  archiveConversation: "Archive conversation",
+  archiveConversationIn: "Archive conversation: {title}",
+  archiveConversationConfirm:
+    "This conversation will be hidden from the recent conversations list. Continue?",
+  archiveConversationRunning:
+    "The conversation is still running and cannot be archived.",
+  archiveConversationError: "Unable to archive the conversation.",
   noConversationHistory: "No conversation history.",
   selectConversationError: "Unable to switch to that conversation.",
   splitView: "Split view",

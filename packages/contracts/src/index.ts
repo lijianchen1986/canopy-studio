@@ -31,6 +31,8 @@ export const selectConversationInputSchema =
     conversationId: z.string().min(1),
   });
 
+export const archiveConversationInputSchema = createConversationInputSchema;
+
 export const startTurnInputSchema = z.object({
   text: z.string().trim().min(1).max(100_000),
   merge: z
@@ -135,6 +137,9 @@ export type CreateConversationInput = z.infer<
 >;
 export type SelectConversationInput = z.infer<
   typeof selectConversationInputSchema
+>;
+export type ArchiveConversationInput = z.infer<
+  typeof archiveConversationInputSchema
 >;
 export type StartTurnInput = z.infer<typeof startTurnInputSchema>;
 export type SteerTurnInput = z.infer<typeof steerTurnInputSchema>;

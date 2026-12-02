@@ -14,6 +14,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
+  Archive,
   ArrowRight,
   ArrowUp,
   Brain,
@@ -1372,6 +1373,9 @@ export default function App() {
                           onConversationSelected={(conversation) =>
                             handleConversationSelected(paneKey, conversation)
                           }
+                          onConversationArchived={(state) =>
+                            applyWorktreeConversationState(session, state)
+                          }
                           isDesktop={isDesktop}
                           isFocused={focused}
                           workspaceLayout={workspaceLayout}
@@ -2362,6 +2366,7 @@ function ChatPanel({
   onNewConversation,
   onConversationCreated,
   onConversationSelected,
+  onConversationArchived,
   isDesktop,
   isFocused,
   workspaceLayout,
@@ -2374,6 +2379,7 @@ function ChatPanel({
   onNewConversation: () => Promise<void>;
   onConversationCreated: (conversation: ConversationSummary) => void;
   onConversationSelected: (conversation: ConversationSummary) => void;
+  onConversationArchived: (state: WorktreeConversationState) => void;
   isDesktop: boolean;
   isFocused: boolean;
   workspaceLayout: WorkspaceLayout;
@@ -2392,6 +2398,9 @@ function ChatPanel({
   const [startingNewConversation, setStartingNewConversation] = useState(false);
   const [conversationMenuOpen, setConversationMenuOpen] = useState(false);
   const [selectingConversationId, setSelectingConversationId] = useState<
+    string | null
+  >(null);
+  const [archivingConversationId, setArchivingConversationId] = useState<
     string | null
   >(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
@@ -3269,6 +3278,36 @@ function ChatPanel({
     }
   };
 
+  const archiveHistoryConversation = async (
+    historyConversation: ConversationSummary,
+  ) => {
+    if (historyConversation.status === "running") {
+      setSubmitError(t("archiveConversationRunning"));
+      return;
+    }
+    if (!window.confirm(t("archiveConversationConfirm"))) return;
+    setArchivingConversationId(historyConversation.id);
+    setSubmitError(null);
+    try {
+      const state = await api.archiveConversation(
+        historyConversation.id,
+        session.repositoryId,
+        session.worktree.path,
+      );
+      setConversationMenuOpen(false);
+      await conversationHistory.refetch();
+      onConversationArchived(state);
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("archiveConversationError"),
+      );
+    } finally {
+      setArchivingConversationId(null);
+    }
+  };
+
   const layoutOptions: Array<{
     value: WorkspaceLayout;
     label: string;
@@ -3435,46 +3474,82 @@ function ChatPanel({
                             historyConversation.id ===
                             (conversation?.id ?? session.conversationId);
                           return (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={`workspace-conversation-menu-item ${
-                                active
-                                  ? "workspace-conversation-menu-item-active"
-                                  : ""
-                              }`}
+                            <div
+                              className="workspace-conversation-menu-row"
                               key={historyConversation.id}
-                              aria-current={active ? "true" : undefined}
-                              disabled={
-                                selectingConversationId !== null &&
-                                selectingConversationId !==
-                                  historyConversation.id
-                              }
-                              onClick={() =>
-                                void selectHistoryConversation(
-                                  historyConversation,
-                                )
-                              }
                             >
-                              <span className="workspace-conversation-menu-main">
-                                <strong>
-                                  {historyConversation.title ||
-                                    t("newConversation")}
-                                </strong>
-                                <span>
-                                  {formatDateTime(
-                                    historyConversation.updatedAt,
-                                  )}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className={`workspace-conversation-menu-item ${
+                                  active
+                                    ? "workspace-conversation-menu-item-active"
+                                    : ""
+                                }`}
+                                aria-current={active ? "true" : undefined}
+                                disabled={
+                                  selectingConversationId !== null &&
+                                  selectingConversationId !==
+                                    historyConversation.id
+                                }
+                                onClick={() =>
+                                  void selectHistoryConversation(
+                                    historyConversation,
+                                  )
+                                }
+                              >
+                                <span className="workspace-conversation-menu-main">
+                                  <strong>
+                                    {historyConversation.title ||
+                                      t("newConversation")}
+                                  </strong>
+                                  <span>
+                                    {formatDateTime(
+                                      historyConversation.updatedAt,
+                                    )}
+                                  </span>
                                 </span>
-                              </span>
-                              {selectingConversationId ===
-                                historyConversation.id && (
-                                <LoaderCircle
-                                  size={13}
-                                  className="spin"
-                                />
-                              )}
-                            </button>
+                                {selectingConversationId ===
+                                  historyConversation.id && (
+                                  <LoaderCircle
+                                    size={13}
+                                    className="spin"
+                                  />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="workspace-conversation-menu-archive"
+                                disabled={
+                                  historyConversation.status === "running" ||
+                                  archivingConversationId !== null ||
+                                  selectingConversationId !== null
+                                }
+                                onClick={() =>
+                                  void archiveHistoryConversation(
+                                    historyConversation,
+                                  )
+                                }
+                                title={
+                                  historyConversation.status === "running"
+                                    ? t("archiveConversationRunning")
+                                    : t("archiveConversation")
+                                }
+                                aria-label={t("archiveConversationIn", {
+                                  title:
+                                    historyConversation.title ||
+                                    t("newConversation"),
+                                })}
+                              >
+                                {archivingConversationId ===
+                                historyConversation.id ? (
+                                  <LoaderCircle size={13} className="spin" />
+                                ) : (
+                                  <Archive size={13} />
+                                )}
+                              </button>
+                            </div>
                           );
                         })
                     ) : (
