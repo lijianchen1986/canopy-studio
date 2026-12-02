@@ -3657,25 +3657,53 @@ function buildConversationView(
     }
     if (event.type === "turn.completed") {
       if (activeTurnId === event.payload.turnId) activeTurnId = null;
+      const turnStatus =
+        event.payload.status === "failed"
+          ? "failed"
+          : event.payload.status === "interrupted"
+            ? "interrupted"
+            : "completed";
+      const turnError = event.payload.error
+        ? {
+            message: event.payload.error,
+            codexErrorInfo: event.payload.codexErrorInfo,
+            additionalDetails: event.payload.additionalDetails,
+          }
+        : undefined;
+      let renderedTurnStatus = false;
       for (const [id, item] of items) {
-        if (item.turnId === event.payload.turnId && item.status === "inProgress") {
+        if (item.turnId !== event.payload.turnId) continue;
+        const updated =
+          item.status === "inProgress"
+            ? {
+                ...item,
+                status: turnStatus,
+                completedAt: event.timestamp,
+              }
+            : item;
+        if (item.type === "userMessage") {
+          renderedTurnStatus = true;
           items.set(id, {
-            ...item,
-            status:
-              event.payload.status === "failed"
-                ? "failed"
-                : event.payload.status === "interrupted"
-                  ? "interrupted"
-                  : "completed",
-            completedAt: event.timestamp,
+            ...updated,
+            turnStatus,
+            ...(turnError ? { turnError } : {}),
           });
+        } else if (updated !== item) {
+          items.set(id, updated);
         }
       }
-      if (event.payload.error) {
+      if (
+        !renderedTurnStatus &&
+        (turnStatus === "failed" || turnStatus === "interrupted")
+      ) {
         notices.set(`turn-error:${event.payload.turnId}`, {
           id: `turn-error:${event.payload.turnId}`,
-          level: "error",
-          message: event.payload.error,
+          level: turnStatus === "failed" ? "error" : "warning",
+          message:
+            event.payload.error ??
+            (turnStatus === "failed"
+              ? t("executionFailed")
+              : t("executionInterrupted")),
         });
       }
     }
@@ -3746,6 +3774,60 @@ function activityLabel(
   if (label === "Generated image") return t("generatedImage");
   if (label.startsWith("Sub-agent:")) return t("subAgent");
   return label;
+}
+
+function formatDiagnosticValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function TurnStatusNotice({ item }: { item: TimelineItem }) {
+  const { t } = useI18n();
+  if (item.turnStatus !== "interrupted" && item.turnStatus !== "failed") {
+    return null;
+  }
+  const errorMessage = item.turnError?.message?.trim() ?? "";
+  const codexErrorInfo = formatDiagnosticValue(
+    item.turnError?.codexErrorInfo,
+  );
+  const additionalDetails =
+    item.turnError?.additionalDetails?.trim() ?? "";
+  const showDetails = Boolean(codexErrorInfo || additionalDetails);
+  const failed = item.turnStatus === "failed";
+
+  return (
+    <div
+      className={`turn-status-notice ${
+        failed ? "turn-status-failed" : "turn-status-interrupted"
+      }`}
+      role={failed ? "alert" : "status"}
+    >
+      <AlertCircle size={15} />
+      <div className="turn-status-copy">
+        <strong>
+          {failed ? t("executionFailed") : t("executionInterrupted")}
+        </strong>
+        {errorMessage && <span>{errorMessage}</span>}
+        {showDetails && (
+          <details className="turn-status-details">
+            <summary>{t("errorDetails")}</summary>
+            {codexErrorInfo && (
+              <>
+                <strong>{t("codexErrorInfo")}</strong>
+                <pre>{codexErrorInfo}</pre>
+              </>
+            )}
+            {additionalDetails && <pre>{additionalDetails}</pre>}
+          </details>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function ExecutionProcessView({
@@ -3961,6 +4043,7 @@ function TimelineItemView({
           <div className="message-role">{t("you")}</div>
           {item.text && <div className="user-message">{item.text}</div>}
           <TimelineAssets assets={item.assets} compact />
+          <TurnStatusNotice item={item} />
           {showProcessToggle &&
             showOrphanProcessToggle &&
             item.summaryOnly === true && (

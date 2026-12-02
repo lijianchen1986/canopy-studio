@@ -181,7 +181,11 @@ export class CodexManager {
           completedAtMs: item.completedAtMs ?? turnCompletedAtMs,
         },
         assetContext,
-        { summary: true },
+        {
+          summary: true,
+          turnStatus: turn.status,
+          turnError: turn.error,
+        },
       ),
     );
   }
@@ -346,7 +350,10 @@ export class CodexManager {
               cwd: assetCwd,
               registry: this.assets,
             }
-          : undefined);
+          : undefined, {
+          turnStatus: turn.status,
+          turnError: turn.error,
+        });
       }),
     );
   }
@@ -738,7 +745,7 @@ export class CodexManager {
     }
 
     const turn = params.turn as
-      | { id: string; status?: string; error?: { message?: string } | null }
+      | { id: string; status?: string; error?: CodexV2.TurnError | null }
       | undefined;
     if (notification.method === "turn/started" && turn?.id) {
       this.activeTurnIds.add(turn.id);
@@ -759,6 +766,8 @@ export class CodexManager {
           turnId: turn.id,
           status: turn.status ?? "completed",
           error: turn.error?.message,
+          codexErrorInfo: turn.error?.codexErrorInfo,
+          additionalDetails: turn.error?.additionalDetails,
         },
       });
       return;

@@ -2472,6 +2472,82 @@ button {
   color: var(--danger);
 }
 
+.turn-status-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.turn-status-interrupted {
+  border: 1px solid rgba(219, 184, 117, 0.2);
+  background: rgba(219, 184, 117, 0.055);
+  color: #d2bc8e;
+}
+
+.turn-status-failed {
+  border: 1px solid rgba(239, 154, 145, 0.2);
+  background: rgba(239, 154, 145, 0.055);
+  color: var(--danger);
+}
+
+.turn-status-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.turn-status-copy > strong {
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.turn-status-copy > span {
+  overflow-wrap: anywhere;
+}
+
+.turn-status-details {
+  margin-top: 2px;
+}
+
+.turn-status-details > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.turn-status-details strong {
+  display: block;
+  margin: 7px 0 3px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.turn-status-details pre {
+  max-height: 180px;
+  overflow: auto;
+  margin: 5px 0 0;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.14);
+  color: var(--muted-strong);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .execution-process-control {
   margin: 2px 0 10px;
 }

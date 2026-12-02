@@ -245,6 +245,12 @@ export interface TimelineAsset {
   purpose?: "source" | "output";
 }
 
+export interface TimelineTurnError {
+  message: string;
+  codexErrorInfo?: unknown;
+  additionalDetails?: string | null;
+}
+
 interface TimelineItemBase {
   id: string;
   turnId: string;
@@ -253,6 +259,8 @@ interface TimelineItemBase {
   status: string;
   detailLoaded?: boolean;
   summaryOnly?: boolean;
+  turnStatus?: string;
+  turnError?: TimelineTurnError;
   assets?: TimelineAsset[];
 }
 
@@ -368,6 +376,8 @@ export type CanopyStudioEvent =
         turnId: string;
         status: string;
         error?: string;
+        codexErrorInfo?: unknown;
+        additionalDetails?: string | null;
       };
     })
   | (EventBase & {

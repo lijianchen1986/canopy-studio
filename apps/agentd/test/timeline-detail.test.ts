@@ -81,4 +81,37 @@ describe("timeline detail loading", () => {
     });
     expect(toTimelineItem(item, "turn-1")).not.toHaveProperty("summaryOnly");
   });
+
+  it("preserves interrupted turn status and error details", () => {
+    const item: CodexV2.ThreadItem = {
+      type: "userMessage",
+      id: "user-1",
+      clientId: null,
+      content: [{ type: "text", text: "Continue", text_elements: [] }],
+    };
+
+    expect(
+      toTimelineItem(item, "turn-1", {}, undefined, {
+        summary: true,
+        turnStatus: "interrupted",
+        turnError: {
+          message: "Response stream disconnected.",
+          codexErrorInfo: {
+            responseStreamDisconnected: { httpStatusCode: null },
+          },
+          additionalDetails: "The upstream stream was interrupted.",
+          misalignment: null,
+        },
+      }),
+    ).toMatchObject({
+      turnStatus: "interrupted",
+      turnError: {
+        message: "Response stream disconnected.",
+        codexErrorInfo: {
+          responseStreamDisconnected: { httpStatusCode: null },
+        },
+        additionalDetails: "The upstream stream was interrupted.",
+      },
+    });
+  });
 });
