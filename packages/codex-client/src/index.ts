@@ -414,7 +414,10 @@ export class CodexAppServerClient {
         title: "Canopy Studio",
         version: "0.1.0",
       },
-      capabilities: null,
+      capabilities: {
+        experimentalApi: true,
+        requestAttestation: false,
+      },
     });
     if (!response.userAgent) {
       throw new Error("Codex app-server did not return a user agent.");

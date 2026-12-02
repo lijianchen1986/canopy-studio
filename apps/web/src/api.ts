@@ -12,6 +12,7 @@ import type {
   SettingsUpdateResult,
   SpeechSession,
   TimelineItem,
+  TurnProcessPage,
   UpdateSettingsInput,
   WorktreeConversationState,
   WorktreeSummary,
@@ -142,6 +143,20 @@ export const api = {
     request<TimelineItem>(
       `/api/conversations/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}?turnId=${encodeURIComponent(turnId)}`,
     ),
+  conversationTurnProcess: (
+    id: string,
+    turnId: string,
+    options?: { cursor?: string | null; limit?: number },
+  ) => {
+    const query = new URLSearchParams();
+    if (options?.cursor) query.set("cursor", options.cursor);
+    if (options?.limit) query.set("limit", String(options.limit));
+    return request<TurnProcessPage>(
+      `/api/conversations/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/items${
+        query.size ? `?${query.toString()}` : ""
+      }`,
+    );
+  },
   createConversation: (repositoryId: string, worktreePath: string) =>
     request<ConversationSummary>("/api/conversations", {
       method: "POST",

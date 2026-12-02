@@ -39,7 +39,7 @@ export function toTimelineItem(
   turnId: string,
   lifecycle: { startedAtMs?: number; completedAtMs?: number } = {},
   assetContext?: Omit<AgentAssetContext, "itemId">,
-  detail: { full?: boolean } = {},
+  detail: { full?: boolean; summary?: boolean } = {},
 ): TimelineItem {
   const base = {
     id: item.id,
@@ -51,6 +51,7 @@ export function toTimelineItem(
       lifecycle.completedAtMs ?? item.completedAtMs,
     ),
     status: statusOf(item, lifecycle.completedAtMs),
+    ...(detail.summary ? { summaryOnly: true } : {}),
   };
   const detailLoaded = detail.full === true;
   const context = assetContext

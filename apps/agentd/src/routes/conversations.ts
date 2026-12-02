@@ -399,6 +399,36 @@ export function registerConversationRoutes(
     },
   );
 
+  app.get(
+    "/api/conversations/:id/turns/:turnId/items",
+    async (request, reply) => {
+      const { id, turnId } = request.params as {
+        id: string;
+        turnId: string;
+      };
+      const query = request.query as {
+        cursor?: string;
+        limit?: string;
+      };
+      const limit = query.limit ? Number(query.limit) : 100;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        return reply
+          .code(400)
+          .send({ message: "Invalid turn process page size." });
+      }
+      try {
+        return await codex.getConversationTurnProcess(id, turnId, {
+          cursor: query.cursor || null,
+          limit,
+        });
+      } catch (error) {
+        return reply.code(404).send({
+          message: publicAgentError(error, "Conversation turn not found."),
+        });
+      }
+    },
+  );
+
   app.post("/api/conversations/:id/turns", async (request, reply) => {
     const { id } = request.params as { id: string };
     const input = startTurnInputSchema.parse(request.body);

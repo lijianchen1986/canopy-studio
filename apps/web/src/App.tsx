@@ -3739,21 +3739,110 @@ function TimelineItemView({
   item,
   conversationId,
   repositoryId,
+  showProcessToggle = true,
 }: {
   item: TimelineItem;
   conversationId: string | null;
   repositoryId: string;
+  showProcessToggle?: boolean;
 }) {
   const { t } = useI18n();
   const [detailItem, setDetailItem] = useState<TimelineItem | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [processItems, setProcessItems] = useState<TimelineItem[]>([]);
+  const [processOpen, setProcessOpen] = useState(false);
+  const [processLoaded, setProcessLoaded] = useState(false);
+  const [processLoading, setProcessLoading] = useState(false);
+  const [processError, setProcessError] = useState<string | null>(null);
+  const replyAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDetailItem(null);
     setLoadingDetail(false);
     setDetailError(null);
+    setProcessItems([]);
+    setProcessOpen(false);
+    setProcessLoaded(false);
+    setProcessLoading(false);
+    setProcessError(null);
   }, [item.id]);
+
+  const preserveReplyPosition = (beforeTop: number | null) => {
+    requestAnimationFrame(() => {
+      const reply = replyAnchorRef.current;
+      const scroll = reply?.closest<HTMLElement>(".conversation-scroll");
+      if (!reply || !scroll || beforeTop === null) return;
+      scroll.scrollTop += reply.getBoundingClientRect().top - beforeTop;
+    });
+  };
+
+  const loadExecutionProcess = async () => {
+    if (
+      !conversationId ||
+      processLoading ||
+      processLoaded ||
+      item.type !== "agentMessage"
+    ) {
+      return;
+    }
+    setProcessLoading(true);
+    setProcessError(null);
+    try {
+      const items = new Map<string, TimelineItem>();
+      const seenCursors = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const page = await api.conversationTurnProcess(
+          conversationId,
+          item.turnId,
+          { cursor, limit: 100 },
+        );
+        for (const processItem of page.timeline) {
+          if (
+            processItem.id === item.id ||
+            processItem.type === "userMessage"
+          ) {
+            continue;
+          }
+          items.set(processItem.id, processItem);
+        }
+        cursor = page.nextCursor;
+        if (cursor && seenCursors.has(cursor)) break;
+        if (cursor) seenCursors.add(cursor);
+      } while (cursor);
+
+      const beforeTop =
+        replyAnchorRef.current?.getBoundingClientRect().top ?? null;
+      setProcessItems([...items.values()]);
+      setProcessLoaded(true);
+      setProcessOpen(true);
+      preserveReplyPosition(beforeTop);
+    } catch (error) {
+      setProcessError(
+        error instanceof Error ? error.message : t("loadConversationError"),
+      );
+    } finally {
+      setProcessLoading(false);
+    }
+  };
+
+  const toggleExecutionProcess = () => {
+    if (processLoading) return;
+    const beforeTop =
+      replyAnchorRef.current?.getBoundingClientRect().top ?? null;
+    if (processOpen) {
+      setProcessOpen(false);
+      preserveReplyPosition(beforeTop);
+      return;
+    }
+    if (processLoaded) {
+      setProcessOpen(true);
+      preserveReplyPosition(beforeTop);
+      return;
+    }
+    void loadExecutionProcess();
+  };
 
   const loadDetails = async () => {
     if (
@@ -3797,6 +3886,8 @@ function TimelineItemView({
   }
 
   if (item.type === "agentMessage") {
+    const canShowExecutionProcess =
+      showProcessToggle && item.summaryOnly === true;
     return (
       <article className="message message-assistant">
         <div className="message-avatar">
@@ -3804,15 +3895,69 @@ function TimelineItemView({
         </div>
         <div className="message-body">
           <div className="message-role">{t("canopyStudio")}</div>
-          <div className="markdown">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-              {item.text}
-            </ReactMarkdown>
-          </div>
-          <TimelineAssets assets={item.assets} />
-          {item.status === "inProgress" && (
-            <span className="stream-caret" aria-label={t("running")} />
+          {canShowExecutionProcess && (
+            <div className="execution-process-control">
+              <button
+                type="button"
+                className="execution-process-toggle"
+                onClick={toggleExecutionProcess}
+                disabled={processLoading}
+                aria-expanded={processOpen}
+              >
+                <Brain size={13} />
+                <span>
+                  {processLoading
+                    ? t("loadingExecutionProcess")
+                    : processOpen
+                      ? t("collapseExecutionProcess")
+                      : t("viewExecutionProcess")}
+                </span>
+                {processLoading ? (
+                  <LoaderCircle size={12} className="spin" />
+                ) : (
+                  <ChevronDown
+                    size={13}
+                    className="execution-process-chevron"
+                  />
+                )}
+              </button>
+              {processError && (
+                <div className="timeline-detail-state timeline-detail-error">
+                  {processError}
+                </div>
+              )}
+              {processOpen && !processLoading && (
+                <div className="execution-process">
+                  {processItems.length ? (
+                    processItems.map((processItem) => (
+                      <TimelineItemView
+                        item={processItem}
+                        key={processItem.id}
+                        conversationId={conversationId}
+                        repositoryId={repositoryId}
+                        showProcessToggle={false}
+                      />
+                    ))
+                  ) : (
+                    <div className="execution-process-empty">
+                      {t("noExecutionProcess")}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           )}
+          <div ref={replyAnchorRef}>
+            <div className="markdown">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                {item.text}
+              </ReactMarkdown>
+            </div>
+            <TimelineAssets assets={item.assets} />
+            {item.status === "inProgress" && (
+              <span className="stream-caret" aria-label={t("running")} />
+            )}
+          </div>
         </div>
       </article>
     );

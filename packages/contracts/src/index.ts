@@ -252,6 +252,7 @@ interface TimelineItemBase {
   completedAt?: string;
   status: string;
   detailLoaded?: boolean;
+  summaryOnly?: boolean;
   assets?: TimelineAsset[];
 }
 
@@ -406,6 +407,12 @@ export interface ConversationDetail {
   conversation: ConversationSummary;
   timeline: TimelineItem[];
   olderCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface TurnProcessPage {
+  timeline: TimelineItem[];
+  nextCursor: string | null;
   hasMore: boolean;
 }
 

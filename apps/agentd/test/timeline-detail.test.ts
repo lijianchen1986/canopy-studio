@@ -63,4 +63,22 @@ describe("timeline detail loading", () => {
       detailLoaded: true,
     });
   });
+
+  it("marks items returned from summary turns as summary-only", () => {
+    const item: CodexV2.ThreadItem = {
+      type: "agentMessage",
+      id: "agent-1",
+      text: "Summary response",
+      phase: null,
+      memoryCitation: null,
+    };
+
+    expect(
+      toTimelineItem(item, "turn-1", {}, undefined, { summary: true }),
+    ).toMatchObject({
+      type: "agentMessage",
+      summaryOnly: true,
+    });
+    expect(toTimelineItem(item, "turn-1")).not.toHaveProperty("summaryOnly");
+  });
 });

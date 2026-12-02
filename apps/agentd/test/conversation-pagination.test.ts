@@ -7,6 +7,7 @@ import { registerConversationRoutes } from "../src/routes/conversations";
 function routeApp(
   getConversationDetail = vi.fn(),
   getConversationItem = vi.fn(),
+  getConversationTurnProcess = vi.fn(),
 ) {
   const app = Fastify();
   registerConversationRoutes(app, {
@@ -14,11 +15,17 @@ function routeApp(
     codex: {
       getConversationDetail,
       getConversationItem,
+      getConversationTurnProcess,
     } as unknown as CodexManager,
     recordEvent: vi.fn() as never,
     broadcastEvent: vi.fn(),
   });
-  return { app, getConversationDetail, getConversationItem };
+  return {
+    app,
+    getConversationDetail,
+    getConversationItem,
+    getConversationTurnProcess,
+  };
 }
 
 describe("conversation history pagination", () => {
@@ -90,6 +97,38 @@ describe("conversation history pagination", () => {
     expect(response.json()).toMatchObject({
       output: "full output",
       detailLoaded: true,
+    });
+  });
+
+  it("loads one paginated turn process on demand", async () => {
+    const getConversationTurnProcess = vi.fn().mockResolvedValue({
+      timeline: [],
+      nextCursor: "turn-page-2",
+      hasMore: true,
+    });
+    const { app } = routeApp(
+      vi.fn(),
+      vi.fn(),
+      getConversationTurnProcess,
+    );
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/conversations/thread-1/turns/turn-1/items?cursor=page%2B1&limit=100",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(getConversationTurnProcess).toHaveBeenCalledWith(
+      "thread-1",
+      "turn-1",
+      {
+        cursor: "page+1",
+        limit: 100,
+      },
+    );
+    expect(response.json()).toMatchObject({
+      nextCursor: "turn-page-2",
+      hasMore: true,
     });
   });
 });

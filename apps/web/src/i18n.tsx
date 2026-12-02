@@ -292,6 +292,10 @@ const zh = {
   loadEarlierHistory: "加载更早的消息",
   retryEarlierHistory: "重新加载更早的消息",
   loadingDetail: "正在加载完整内容",
+  viewExecutionProcess: "查看执行过程",
+  collapseExecutionProcess: "收起执行过程",
+  loadingExecutionProcess: "正在加载执行过程",
+  noExecutionProcess: "没有可显示的执行过程",
   subAgent: "子代理活动",
 } satisfies Record<string, string>;
 
@@ -596,6 +600,10 @@ const en: Record<TranslationKey, string> = {
   loadEarlierHistory: "Load earlier messages",
   retryEarlierHistory: "Retry earlier messages",
   loadingDetail: "Loading full content",
+  viewExecutionProcess: "View execution process",
+  collapseExecutionProcess: "Collapse execution process",
+  loadingExecutionProcess: "Loading execution process",
+  noExecutionProcess: "No execution process available",
   subAgent: "Sub-agent activity",
 };
 

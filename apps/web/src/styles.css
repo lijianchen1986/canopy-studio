@@ -763,8 +763,8 @@ button {
 }
 
 .workspace-pane-split .workspace-header {
-  height: 38px;
-  min-height: 38px;
+  height: 48px;
+  min-height: 48px;
   gap: 9px;
   padding: 0 10px;
 }
@@ -2472,6 +2472,73 @@ button {
   color: var(--danger);
 }
 
+.execution-process-control {
+  margin: 2px 0 10px;
+}
+
+.execution-process-toggle {
+  display: inline-flex;
+  min-height: 26px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.execution-process-toggle:hover:not(:disabled) {
+  background: var(--accent-dim);
+  color: var(--muted-strong);
+}
+
+.execution-process-toggle:disabled {
+  cursor: default;
+}
+
+.execution-process-chevron {
+  transition: transform 140ms ease;
+}
+
+.execution-process-toggle[aria-expanded="true"]
+  .execution-process-chevron {
+  transform: rotate(180deg);
+}
+
+.execution-process {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 12px;
+  padding: 8px 0 8px 10px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.execution-process .timeline-card,
+.execution-process .timeline-notice {
+  margin-left: 0;
+}
+
+.execution-process .message {
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.execution-process .message-avatar {
+  width: 23px;
+  height: 23px;
+}
+
+.execution-process-empty {
+  padding: 5px 2px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
 .compact-markdown {
   padding: 4px 2px 7px 22px;
   font-size: 11.5px;
@@ -2790,7 +2857,7 @@ button {
   max-height: 240px;
   min-height: 34px;
   min-width: 0;
-  padding: 0 86px 0 0;
+  padding: 0 0 0 0;
   resize: none;
   overflow-y: hidden;
   border: 0;
@@ -4132,6 +4199,11 @@ button {
     padding: 0 10px;
   }
 
+  .workspace-pane-split .workspace-header {
+    height: 52px;
+    min-height: 52px;
+  }
+
   .mobile-integrated-header .workspace-header {
     height: 52px;
     min-height: 52px;
@@ -4273,6 +4345,10 @@ button {
 
   .message {
     gap: 10px;
+  }
+
+  .execution-process {
+    padding-left: 7px;
   }
 
   .message-avatar {

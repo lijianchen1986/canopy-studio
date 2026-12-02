@@ -3,6 +3,7 @@ import type {
   ConversationSummary,
   EventDraft,
   TimelineItem,
+  TurnProcessPage,
 } from "@canopy-studio/contracts";
 import {
   CodexAppServerClient,
@@ -24,6 +25,11 @@ function isUnsupportedMethodError(error: unknown): boolean {
     message.includes("thread/items/list is not supported yet") ||
     message.includes("(-32601)")
   );
+}
+
+function isExperimentalCapabilityError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("experimentalApi capability");
 }
 
 export class CodexManager {
@@ -175,8 +181,60 @@ export class CodexManager {
           completedAtMs: item.completedAtMs ?? turnCompletedAtMs,
         },
         assetContext,
+        { summary: true },
       ),
     );
+  }
+
+  async getConversationTurnProcess(
+    threadId: string,
+    turnId: string,
+    options: { cursor?: string | null; limit?: number } = {},
+  ): Promise<TurnProcessPage> {
+    await this.client.ensureStarted();
+    const { thread } = await this.client.readThread({ threadId });
+    this.conversationIdByThread.set(thread.id, thread.id);
+    this.threadCwd.set(thread.id, thread.cwd);
+    const limit = Math.min(200, Math.max(1, options.limit ?? 100));
+    const request = {
+      threadId,
+      turnId,
+      cursor: options.cursor ?? null,
+      limit,
+      sortDirection: "asc",
+    } as const;
+    let page: CodexV2.ThreadItemsListResponse;
+    try {
+      page = await this.client.listThreadItems({
+        ...request,
+        deferOutput: {
+          commandExecution: true,
+          mcpToolCall: true,
+        },
+      });
+    } catch (error) {
+      if (!isExperimentalCapabilityError(error)) throw error;
+      page = await this.client.listThreadItems(request);
+    }
+    const assetContext = this.assetContextFor(thread.id);
+    const timeline = page.data
+      .filter((entry) => entry.turnId === turnId)
+      .map((entry) =>
+        toTimelineItem(
+          entry.item,
+          entry.turnId,
+          {
+            startedAtMs: entry.startedAtMs ?? undefined,
+            completedAtMs: entry.completedAtMs ?? undefined,
+          },
+          assetContext,
+        ),
+      );
+    return {
+      timeline,
+      nextCursor: page.nextCursor,
+      hasMore: Boolean(page.nextCursor),
+    };
   }
 
   async getConversationItem(
