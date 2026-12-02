@@ -2399,13 +2399,6 @@ function ChatPanel({
     keepConversationAtBottomRef.current = atBottom;
     setShowScrollToBottom(!atBottom);
     updateActiveQuestion();
-    if (
-      node.scrollTop < 120 &&
-      hasMoreHistoryRef.current &&
-      !loadingOlderHistoryRef.current
-    ) {
-      void loadOlderHistory();
-    }
   };
 
   useEffect(() => {
