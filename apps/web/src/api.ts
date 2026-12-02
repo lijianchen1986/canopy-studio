@@ -5,6 +5,8 @@ import type {
   DirectoryListing,
   DirectoryRoot,
   GitChangesSummary,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   RepositorySummary,
   RepositoryBranches,
   RuntimeStatus,
@@ -71,6 +73,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  removeWorktree: (repositoryId: string, input: RemoveWorktreeInput) =>
+    request<RemoveWorktreeResult>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/remove`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
   branches: (repositoryId: string) =>
     request<RepositoryBranches>(
       `/api/repositories/${encodeURIComponent(repositoryId)}/branches`,

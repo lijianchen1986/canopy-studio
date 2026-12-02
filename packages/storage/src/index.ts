@@ -176,6 +176,12 @@ export class CanopyStudioStore {
     return { ...input, updatedAt };
   }
 
+  deleteWorktreePreference(worktreePath: string): void {
+    this.database
+      .prepare("DELETE FROM worktree_preferences WHERE worktree_path = ?")
+      .run(worktreePath);
+  }
+
   private migrate(): void {
     const current = Number(
       (

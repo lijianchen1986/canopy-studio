@@ -7,6 +7,7 @@ import type {
   GitDiffScope,
   GitStatusFile,
   MergeWorktreeResult,
+  RemoveWorktreeResult,
   WorktreeSummary,
 } from "@canopy-studio/contracts";
 
@@ -168,6 +169,102 @@ export async function createWorktree(input: {
     input.baseRef,
   ]);
   return listWorktrees(input.repositoryPath);
+}
+
+async function isBranchMerged(
+  repositoryPath: string,
+  branchName: string,
+  targetBranch: string,
+): Promise<boolean> {
+  const result = await execa(
+    "git",
+    [
+      "-C",
+      repositoryPath,
+      "merge-base",
+      "--is-ancestor",
+      branchName,
+      targetBranch,
+    ],
+    {
+      cwd: repositoryPath,
+      shell: false,
+      windowsHide: true,
+      reject: false,
+    },
+  );
+  if (result.exitCode === 0) return true;
+  if (result.exitCode === 1) return false;
+  throw new Error(
+    result.stderr.trim() || "Unable to verify whether the branch is merged.",
+  );
+}
+
+export async function removeWorktree(input: {
+  repositoryPath: string;
+  worktreePath: string;
+  deleteBranch?: boolean;
+  force?: boolean;
+}): Promise<RemoveWorktreeResult> {
+  const worktreePath = path.resolve(input.worktreePath);
+  const worktrees = await listWorktrees(input.repositoryPath);
+  const worktree = worktrees.find(
+    (candidate) => path.resolve(candidate.path) === worktreePath,
+  );
+  if (!worktree) {
+    throw new Error("Worktree not found.");
+  }
+  if (worktree.primary) {
+    throw new Error("主工作区不能删除。");
+  }
+  if (worktree.locked) {
+    throw new Error("工作区已锁定，请先在 Git 中解锁。");
+  }
+  if (worktree.dirty && !input.force) {
+    throw new Error("工作区有未提交的修改，请先提交或检查强制删除选项。");
+  }
+
+  const branchName = worktree.detached ? null : worktree.branchName;
+  const primaryWorktree = worktrees.find((candidate) => candidate.primary);
+  const deleteBranch = input.deleteBranch !== false && Boolean(branchName);
+  if (deleteBranch && branchName && primaryWorktree) {
+    const anotherWorktree = worktrees.find(
+      (candidate) =>
+        candidate !== worktree && candidate.branchName === branchName,
+    );
+    if (anotherWorktree) {
+      throw new Error("该分支正被另一个工作区检出，不能删除。");
+    }
+    const merged = await isBranchMerged(
+      input.repositoryPath,
+      branchName,
+      primaryWorktree.branchName,
+    );
+    if (!merged) {
+      throw new Error(
+        `分支 ${branchName} 还有未合并到 ${primaryWorktree.branchName} 的提交。请先合并，或取消“同时删除分支”后只删除工作区。`,
+      );
+    }
+  }
+
+  await git(input.repositoryPath, [
+    "worktree",
+    "remove",
+    ...(input.force ? ["--force"] : []),
+    worktreePath,
+  ]);
+
+  let branchDeleted = false;
+  if (deleteBranch && branchName) {
+    await git(input.repositoryPath, ["branch", "-d", branchName]);
+    branchDeleted = true;
+  }
+
+  return {
+    worktreePath,
+    branchName,
+    branchDeleted,
+  };
 }
 
 export async function listLocalBranches(

@@ -282,6 +282,22 @@ const zh = {
   commitAgentPrompt:
     "你正在执行用户在 Canopy Studio 中确认的 Git 提交任务。\n\n工作树：{worktree}\n当前分支：{branch}\n用户选择的文件：\n{files}\n\n用户额外要求：{instruction}\n\n请直接使用 Git 完成提交，不要只给出操作建议。要求：\n1. 先检查 git status 以及所选文件的已暂存和未暂存 diff，确认没有遗漏或误选。\n2. 只对上面列出的文件执行 git add，不要暂存、提交或丢弃未选中的修改。\n3. 根据实际代码变更整理一条准确、简洁的 commit message，并创建一次 commit；除用户明确要求外，不要擅自拆成多个 commit。\n4. 提交前检查是否包含凭据、密钥、生成文件、调试残留或明显无关修改；发现风险时停止并说明。\n5. 提交后检查目标文件是否已干净，并运行仓库已有的、与改动相关的必要验证。\n6. 最终报告 commit hash、commit message、包含的文件、验证结果和任何剩余风险。",
   mergeWorktreeTitle: "合并功能",
+  deleteWorktreeAction: "删除功能空间",
+  deleteWorktreeIn: "删除 {worktree}",
+  deleteWorktreeTitle: "删除功能空间",
+  deleteWorktreeDescription:
+    "删除工作目录，并默认同时删除对应的本地分支。已合并到主分支的提交不会丢失。",
+  deleteWorktreeBranch: "同时删除本地分支",
+  worktreePathLabel: "工作区路径",
+  deleteWorktreeBranchHint:
+    "取消勾选可只删除工作目录。分支仍有未合并提交时，系统会拒绝删除分支。",
+  deleteWorktreeForce: "放弃未提交修改并强制删除工作区",
+  deleteWorktreeForceHint:
+    "未提交和未跟踪文件将随工作目录一起删除，且无法恢复。",
+  worktreeLockedRemove: "工作区已锁定，请先在 Git 中解锁。",
+  deleteWorktreeConfirm: "删除功能空间",
+  deleteWorktreeDeleting: "正在删除",
+  deleteWorktreeError: "无法删除功能空间。",
   mergeDescription:
     "确认后会把功能合并任务发送给当前对话的智能体，由它完成合并、冲突处理与验证。",
   sourceBranch: "功能空间",
@@ -616,6 +632,23 @@ const en: Record<TranslationKey, string> = {
   commitAgentPrompt:
     "You are executing a Git commit task confirmed by the user in Canopy Studio.\n\nWorktree: {worktree}\nCurrent branch: {branch}\nUser-selected files:\n{files}\n\nAdditional user instructions: {instruction}\n\nPerform the commit directly with Git; do not only provide instructions. Requirements:\n1. Inspect git status and the staged and unstaged diffs for the selected files to confirm the scope.\n2. Run git add only for the listed files. Do not stage, commit, or discard unselected changes.\n3. Write an accurate, concise commit message based on the actual changes and create one commit. Unless the user explicitly asks otherwise, do not split it into multiple commits.\n4. Before committing, check for credentials, keys, generated files, debug leftovers, or clearly unrelated changes. Stop and explain if you find a risk.\n5. After committing, verify that the selected files are clean and run the repository's existing relevant verification.\n6. In the final report, include the commit hash, message, included files, verification results, and any remaining risk.",
   mergeWorktreeTitle: "Merge feature",
+  deleteWorktreeAction: "Delete feature space",
+  deleteWorktreeIn: "Delete {worktree}",
+  deleteWorktreeTitle: "Delete feature space",
+  deleteWorktreeDescription:
+    "Delete the worktree and its local branch by default. Commits already merged into the main branch will not be lost.",
+  deleteWorktreeBranch: "Also delete the local branch",
+  worktreePathLabel: "Worktree path",
+  deleteWorktreeBranchHint:
+    "Clear this option to preserve the branch. If it has unmerged commits, branch deletion will be blocked.",
+  deleteWorktreeForce: "Discard uncommitted changes and force-remove the worktree",
+  deleteWorktreeForceHint:
+    "Uncommitted and untracked files will be deleted with the worktree and cannot be recovered.",
+  worktreeLockedRemove:
+    "This worktree is locked. Unlock it in Git before removing it.",
+  deleteWorktreeConfirm: "Delete feature space",
+  deleteWorktreeDeleting: "Deleting",
+  deleteWorktreeError: "Unable to delete the feature space.",
   mergeDescription:
     "Canopy Studio sends the feature merge to the current agent conversation, which performs the merge, resolves conflicts, and verifies the result.",
   sourceBranch: "Feature space",

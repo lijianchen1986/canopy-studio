@@ -311,6 +311,7 @@ button {
 .worktree-row {
   position: relative;
   display: flex;
+  align-items: stretch;
   margin: 2px 0;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -335,6 +336,33 @@ button {
   padding: 9px;
   text-align: left;
   cursor: pointer;
+}
+
+.worktree-row-action {
+  display: grid;
+  width: 28px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #6f7a74;
+  cursor: pointer;
+  opacity: 0.55;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.worktree-row:hover .worktree-row-action,
+.worktree-row-action:focus-visible {
+  opacity: 1;
+}
+
+.worktree-row-action:hover {
+  background: rgba(239, 154, 145, 0.1);
+  color: var(--danger);
 }
 
 .worktree-topline {
@@ -2275,6 +2303,10 @@ button {
   padding-top: 18px;
 }
 
+.conversation-column-populated {
+  padding-top: 18px;
+}
+
 .message {
   display: flex;
   gap: 16px;
@@ -2874,6 +2906,10 @@ button {
   color: #9ba7b9;
 }
 
+.reasoning-card-inline {
+  margin-left: 0;
+}
+
 .file-diff + .file-diff {
   border-top: 1px solid rgba(224, 238, 229, 0.055);
 }
@@ -2966,6 +3002,39 @@ button {
   color: var(--danger);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.delete-worktree-option {
+  margin-top: 12px;
+}
+
+.delete-worktree-danger {
+  border-color: rgba(239, 154, 145, 0.24);
+  background: rgba(239, 154, 145, 0.055);
+}
+
+.danger-button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid rgba(239, 154, 145, 0.28);
+  border-radius: 7px;
+  background: rgba(239, 154, 145, 0.1);
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.danger-button:hover:not(:disabled) {
+  border-color: rgba(239, 154, 145, 0.45);
+  background: rgba(239, 154, 145, 0.16);
+}
+
+.danger-button:disabled {
+  cursor: default;
+  opacity: 0.42;
 }
 
 .empty-icon {

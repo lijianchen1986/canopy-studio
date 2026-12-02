@@ -11,6 +11,7 @@ import {
   listWorktrees,
 } from "@canopy-studio/git-service";
 import type { CanopyStudioStore } from "@canopy-studio/storage";
+import { withRepositoryOperation } from "../services/worktree-operations";
 
 export function registerRepositoryRoutes(
   app: FastifyInstance,
@@ -84,12 +85,16 @@ export function registerRepositoryRoutes(
       return reply.code(404).send({ message: "Repository not found." });
     }
     try {
-      const worktrees = await createWorktree({
-        repositoryPath: repository.rootPath,
-        path: input.path,
-        branch: input.branch,
-        baseRef: input.baseRef,
-      });
+      const worktrees = await withRepositoryOperation(
+        repository.rootPath,
+        () =>
+          createWorktree({
+            repositoryPath: repository.rootPath,
+            path: input.path,
+            branch: input.branch,
+            baseRef: input.baseRef,
+          }),
+      );
       const created = worktrees.find(
         (worktree) =>
           worktree.path === input.path ||

@@ -43,6 +43,8 @@ describe("CanopyStudioStore", () => {
     expect(store.getWorktreePreference(directory)?.displayName).toBe(
       "Demo feature",
     );
+    store.deleteWorktreePreference(directory);
+    expect(store.getWorktreePreference(directory)).toBeNull();
     expect(store.getSetting("activeWorktree")).toBe(directory);
     store.close();
   });

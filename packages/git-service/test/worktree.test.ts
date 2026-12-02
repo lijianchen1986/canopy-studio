@@ -11,6 +11,7 @@ import {
   listLocalBranches,
   mergeWorktree,
   parseWorktreeList,
+  removeWorktree,
 } from "../src/index";
 
 const temporaryDirectories: string[] = [];
@@ -180,5 +181,94 @@ describe("git worktree service", () => {
       "utf8",
     );
     expect(mergedContent.replace(/\r\n/g, "\n")).toBe("merged\n");
+  });
+
+  it("removes a merged worktree and deletes its local branch", async () => {
+    const root = await createRepository();
+    const featurePath = `${root}-remove-merged`;
+    await createWorktree({
+      repositoryPath: root,
+      path: featurePath,
+      branch: "feature/remove-merged",
+      baseRef: "HEAD",
+    });
+
+    const result = await removeWorktree({
+      repositoryPath: root,
+      worktreePath: featurePath,
+      deleteBranch: true,
+    });
+
+    expect(result).toMatchObject({
+      branchName: "feature/remove-merged",
+      branchDeleted: true,
+    });
+    await expect(fs.access(featurePath)).rejects.toThrow();
+    const branches = await listLocalBranches(root);
+    expect(branches.branches).not.toContain("feature/remove-merged");
+  });
+
+  it("blocks branch deletion when the worktree has unmerged commits", async () => {
+    const root = await createRepository();
+    const featurePath = `${root}-remove-unmerged`;
+    await createWorktree({
+      repositoryPath: root,
+      path: featurePath,
+      branch: "feature/remove-unmerged",
+      baseRef: "HEAD",
+    });
+    await fs.writeFile(path.join(featurePath, "pending.txt"), "pending\n", "utf8");
+    await execa("git", ["-C", featurePath, "add", "pending.txt"]);
+    await execa("git", [
+      "-C",
+      featurePath,
+      "-c",
+      "user.name=Canopy Studio",
+      "-c",
+      "user.email=canopy-studio@example.invalid",
+      "commit",
+      "-m",
+      "pending",
+      "--quiet",
+    ]);
+
+    await expect(
+      removeWorktree({
+        repositoryPath: root,
+        worktreePath: featurePath,
+        deleteBranch: true,
+      }),
+    ).rejects.toThrow("还有未合并");
+    await expect(fs.access(featurePath)).resolves.toBeUndefined();
+  });
+
+  it("requires force to remove a dirty worktree", async () => {
+    const root = await createRepository();
+    const featurePath = `${root}-remove-dirty`;
+    await createWorktree({
+      repositoryPath: root,
+      path: featurePath,
+      branch: "feature/remove-dirty",
+      baseRef: "HEAD",
+    });
+    await fs.writeFile(path.join(featurePath, "untracked.txt"), "dirty\n", "utf8");
+
+    await expect(
+      removeWorktree({
+        repositoryPath: root,
+        worktreePath: featurePath,
+        deleteBranch: true,
+      }),
+    ).rejects.toThrow("未提交");
+
+    await expect(
+      removeWorktree({
+        repositoryPath: root,
+        worktreePath: featurePath,
+        deleteBranch: true,
+        force: true,
+      }),
+    ).resolves.toMatchObject({ branchDeleted: true });
+    await expect(fs.access(featurePath)).rejects.toThrow();
   });
 });

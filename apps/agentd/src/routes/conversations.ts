@@ -15,6 +15,7 @@ import { listWorktrees } from "@canopy-studio/git-service";
 import type { CanopyStudioStore } from "@canopy-studio/storage";
 import type { CodexManager } from "../services/codex-manager";
 import type { EventRecorder } from "../services/event-recorder";
+import { withRepositoryOperation } from "../services/worktree-operations";
 
 function publicAgentError(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : fallback;
@@ -434,7 +435,11 @@ export function registerConversationRoutes(
     const input = startTurnInputSchema.parse(request.body);
     try {
       const conversation = await codex.readConversation(id);
-      return await codex.startTurn(conversation, input.text);
+      const repository = store.getRepository(conversation.repositoryId);
+      return await withRepositoryOperation(
+        repository?.rootPath ?? conversation.worktreePath,
+        () => codex.startTurn(conversation, input.text),
+      );
     } catch (error) {
       const message =
         publicAgentError(error, "Unable to start the agent turn.");

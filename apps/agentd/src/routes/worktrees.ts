@@ -2,15 +2,20 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
   mergeWorktreeInputSchema,
+  removeWorktreeInputSchema,
   type GitDiffScope,
+  type RepositoryWorktreesChangedEvent,
 } from "@canopy-studio/contracts";
 import {
   getGitChanges,
   getGitDiff,
   listWorktrees,
   mergeWorktree,
+  removeWorktree,
 } from "@canopy-studio/git-service";
 import type { CanopyStudioStore } from "@canopy-studio/storage";
+import type { CodexManager } from "../services/codex-manager";
+import { withRepositoryOperation } from "../services/worktree-operations";
 
 async function resolveWorktree(
   store: CanopyStudioStore,
@@ -32,9 +37,13 @@ async function resolveWorktree(
 
 export function registerWorktreeRoutes(
   app: FastifyInstance,
-  deps: { store: CanopyStudioStore },
+  deps: {
+    store: CanopyStudioStore;
+    codex: CodexManager;
+    broadcastEvent: (event: RepositoryWorktreesChangedEvent) => void;
+  },
 ): void {
-  const { store } = deps;
+  const { store, codex, broadcastEvent } = deps;
 
   app.get("/api/repositories/:id/worktrees/changes", async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -96,12 +105,18 @@ export function registerWorktreeRoutes(
     if (!resolved.repository || !resolved.worktree) {
       return reply.code(404).send({ message: "Source worktree not found." });
     }
+    const repository = resolved.repository;
+    const worktree = resolved.worktree;
     try {
-      return await mergeWorktree({
-        repositoryPath: resolved.repository.rootPath,
-        sourceWorktreePath: resolved.worktree.path,
-        targetBranch: input.targetBranch,
-      });
+      return await withRepositoryOperation(
+        repository.rootPath,
+        () =>
+          mergeWorktree({
+            repositoryPath: repository.rootPath,
+            sourceWorktreePath: worktree.path,
+            targetBranch: input.targetBranch,
+          }),
+      );
     } catch (error) {
       return reply.code(409).send({
         message:
@@ -109,4 +124,63 @@ export function registerWorktreeRoutes(
       });
     }
   });
+
+  app.post(
+    "/api/repositories/:id/worktrees/remove",
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const input = removeWorktreeInputSchema.parse({
+        ...(request.body as object),
+        repositoryId: id,
+      });
+      const resolved = await resolveWorktree(
+        store,
+        input.repositoryId,
+        input.worktreePath,
+      );
+      if (!resolved.repository || !resolved.worktree) {
+        return reply.code(404).send({ message: "Worktree not found." });
+      }
+      const repository = resolved.repository;
+      const worktree = resolved.worktree;
+
+      try {
+        const result = await withRepositoryOperation(
+          repository.rootPath,
+          async () => {
+            const activeTurnCount = codex.activeTurnCountForWorktree(
+              worktree.path,
+            );
+            if (activeTurnCount > 0) {
+              throw new Error(
+                "该工作区仍有运行中的任务，请停止或等待任务结束后再删除。",
+              );
+            }
+            return removeWorktree({
+              repositoryPath: repository.rootPath,
+              worktreePath: worktree.path,
+              deleteBranch: input.deleteBranch,
+              force: input.force,
+            });
+          },
+        );
+        store.deleteWorktreePreference(result.worktreePath);
+        codex.forgetWorktree(result.worktreePath);
+        broadcastEvent({
+          type: "repository.worktrees.changed",
+          repositoryId: repository.id,
+          worktreePath: result.worktreePath,
+          action: "removed",
+        });
+        return result;
+      } catch (error) {
+        return reply.code(409).send({
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unable to remove worktree.",
+        });
+      }
+    },
+  );
 }

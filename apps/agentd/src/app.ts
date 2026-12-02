@@ -81,7 +81,11 @@ export async function buildServer(input: {
     recordEvent,
     broadcastEvent: (event) => hub.broadcast(event),
   });
-  registerWorktreeRoutes(app, { store });
+  registerWorktreeRoutes(app, {
+    store,
+    codex,
+    broadcastEvent: (event) => hub.broadcast(event),
+  });
   registerSystemRoutes(app);
   registerSpeechRoutes(app, speech);
   registerSettingsRoutes(app, {

@@ -45,6 +45,7 @@ import {
   Square,
   Sun,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
@@ -52,7 +53,9 @@ import type {
   CanopyStudioEvent,
   ConversationSummary,
   GitChangesSummary,
+  RemoveWorktreeResult,
   RepositorySummary,
+  RepositoryWorktreesChangedEvent,
   SettingsSnapshot,
   TimelineItem,
   WorktreeConversationEvent,
@@ -116,6 +119,11 @@ interface WorkspaceSession extends WorkspaceContext {
   conversationId?: string;
   mode: SessionMode;
   viewKey: string;
+}
+
+interface DeleteWorktreeTarget {
+  repository: RepositorySummary;
+  worktree: WorktreeSummary;
 }
 
 type WorkspacePanes = Record<PaneKey, WorkspaceSession | null>;
@@ -237,6 +245,19 @@ function isWorktreeConversationEvent(
     typeof event.repositoryId === "string" &&
     typeof event.worktreePath === "string" &&
     typeof event.revision === "string"
+  );
+}
+
+function isRepositoryWorktreesChangedEvent(
+  value: unknown,
+): value is RepositoryWorktreesChangedEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Record<string, unknown>;
+  return (
+    event.type === "repository.worktrees.changed" &&
+    typeof event.repositoryId === "string" &&
+    typeof event.worktreePath === "string" &&
+    event.action === "removed"
   );
 }
 
@@ -392,6 +413,8 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [worktreeRepository, setWorktreeRepository] =
     useState<RepositorySummary | null>(null);
+  const [deleteWorktreeTarget, setDeleteWorktreeTarget] =
+    useState<DeleteWorktreeTarget | null>(null);
 
   const repositories = useQuery({
     queryKey: ["repositories"],
@@ -855,6 +878,43 @@ export default function App() {
     }
   };
 
+  const handleWorktreeDeleted = async (
+    target: DeleteWorktreeTarget,
+    _result: RemoveWorktreeResult,
+  ) => {
+    setDeleteWorktreeTarget(null);
+    const nextPanes = Object.fromEntries(
+      PANE_KEYS.map((paneKey) => [
+        paneKey,
+        panesRef.current[paneKey]?.worktree.path === target.worktree.path
+          ? null
+          : panesRef.current[paneKey],
+      ]),
+    ) as WorkspacePanes;
+    panesRef.current = nextPanes;
+    setPanes(nextPanes);
+    void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+
+    if (
+      route.type === "worktree" &&
+      route.repositoryId === target.repository.id &&
+      route.worktreePath === target.worktree.path
+    ) {
+      const primary = target.repository.worktrees.find(
+        (worktree) => worktree.primary,
+      );
+      if (primary) {
+        await selectWorktree({
+          repositoryId: target.repository.id,
+          repositoryName: target.repository.name,
+          worktree: primary,
+        });
+      } else {
+        navigateRoute({ type: "home" });
+      }
+    }
+  };
+
   useEffect(() => {
     if (route.type === "settings") return;
     if (route.type === "home") {
@@ -922,6 +982,24 @@ export default function App() {
       socket.onmessage = (message) => {
         try {
           const event = JSON.parse(message.data as string) as unknown;
+          if (isRepositoryWorktreesChangedEvent(event)) {
+            setPanes((current) => {
+              let changed = false;
+              const next = { ...current };
+              for (const paneKey of PANE_KEYS) {
+                if (
+                  next[paneKey]?.repositoryId === event.repositoryId &&
+                  next[paneKey]?.worktree.path === event.worktreePath
+                ) {
+                  next[paneKey] = null;
+                  changed = true;
+                }
+              }
+              return changed ? next : current;
+            });
+            void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+            return;
+          }
           if (!isWorktreeConversationEvent(event)) return;
           const current = Object.values(panesRef.current).find(
             (session) =>
@@ -1095,6 +1173,24 @@ export default function App() {
                             )}
                           </span>
                         </button>
+                        {!worktree.primary && (
+                          <button
+                            type="button"
+                            className="worktree-row-action"
+                            onClick={() => {
+                              setDeleteWorktreeTarget({
+                                repository,
+                                worktree,
+                              });
+                            }}
+                            title={t("deleteWorktreeAction")}
+                            aria-label={t("deleteWorktreeIn", {
+                              worktree: worktreeLabel(worktree),
+                            })}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -1364,6 +1460,18 @@ export default function App() {
               worktree,
             });
           }}
+        />
+      )}
+
+      {deleteWorktreeTarget && (
+        <DeleteWorktreeDialog
+          repositoryId={deleteWorktreeTarget.repository.id}
+          repositoryName={deleteWorktreeTarget.repository.name}
+          worktree={deleteWorktreeTarget.worktree}
+          onClose={() => setDeleteWorktreeTarget(null)}
+          onDeleted={(result) =>
+            void handleWorktreeDeleted(deleteWorktreeTarget, result)
+          }
         />
       )}
     </div>
@@ -2790,6 +2898,25 @@ function ChatPanel({
       ),
     [view.timeline],
   );
+  const reasoningByTurn = useMemo(() => {
+    const grouped = new Map<string, TimelineItem[]>();
+    for (const item of view.timeline) {
+      if (item.type !== "reasoning") continue;
+      const items = grouped.get(item.turnId) ?? [];
+      items.push(item);
+      grouped.set(item.turnId, items);
+    }
+    return grouped;
+  }, [view.timeline]);
+  const lastAgentMessageByTurn = useMemo(() => {
+    const lastMessages = new Map<string, string>();
+    for (const item of view.timeline) {
+      if (item.type === "agentMessage") {
+        lastMessages.set(item.turnId, item.id);
+      }
+    }
+    return lastMessages;
+  }, [view.timeline]);
   const activeTurnId = view.activeTurnId;
   const running = Boolean(activeTurnId);
 
@@ -2804,7 +2931,7 @@ function ChatPanel({
       };
     },
   ) => {
-    if (!text || sending) return;
+    if (!text || sending || startingNewConversation) return;
     keepConversationAtBottomRef.current = true;
     setShowScrollToBottom(false);
     setSubmitError(null);
@@ -2830,7 +2957,7 @@ function ChatPanel({
 
   const submit = async () => {
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || sending || startingNewConversation) return;
     setInput("");
     onModeChange("conversation");
     if (running) {
@@ -3042,6 +3169,10 @@ function ChatPanel({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (startingNewConversation) {
+      event.preventDefault();
+      return;
+    }
 
     if (event.ctrlKey || event.shiftKey) {
       event.preventDefault();
@@ -3439,7 +3570,11 @@ function ChatPanel({
                   view.timeline.length === 0 && !running
                     ? "conversation-column-empty"
                     : ""
-                } ${hasMoreHistory ? "conversation-column-has-history" : ""}`}
+                } ${hasMoreHistory ? "conversation-column-has-history" : ""} ${
+                  view.timeline.length > 0 || running
+                    ? "conversation-column-populated"
+                    : ""
+                }`}
               >
           {hasMoreHistory && (
             <div className="history-page-control">
@@ -3469,20 +3604,34 @@ function ChatPanel({
             </div>
           )}
 
-          {view.timeline.map((item) => (
-            <TimelineItemView
-              item={item}
-              key={item.id}
-              conversationId={
-                conversation?.id ?? session.conversationId ?? null
-              }
-              repositoryId={session.repositoryId}
-              showOrphanProcessToggle={
-                item.type === "userMessage" &&
-                !turnsWithAgentMessages.has(item.turnId)
-              }
-            />
-          ))}
+          {view.timeline.map((item) => {
+            if (
+              item.type === "reasoning" &&
+              turnsWithAgentMessages.has(item.turnId)
+            ) {
+              return null;
+            }
+            const reasoningItems =
+              item.type === "agentMessage" &&
+              lastAgentMessageByTurn.get(item.turnId) === item.id
+                ? reasoningByTurn.get(item.turnId)
+                : undefined;
+            return (
+              <TimelineItemView
+                item={item}
+                key={item.id}
+                conversationId={
+                  conversation?.id ?? session.conversationId ?? null
+                }
+                repositoryId={session.repositoryId}
+                reasoningItems={reasoningItems}
+                showOrphanProcessToggle={
+                  item.type === "userMessage" &&
+                  !turnsWithAgentMessages.has(item.turnId)
+                }
+              />
+            );
+          })}
 
           {view.turnDiff && (
             <details className="timeline-card diff-card">
@@ -3674,7 +3823,7 @@ function ChatPanel({
               onKeyDown={handleKeyDown}
               placeholder={running ? t("steerIn") : t("askIn")}
               rows={1}
-              disabled={sending}
+              disabled={sending || startingNewConversation}
             />
             <div className="composer-actions">
               <button
@@ -3712,7 +3861,7 @@ function ChatPanel({
               <button
                 className="send-button"
                 onClick={() => void submit()}
-                disabled={!input.trim() || sending}
+                disabled={!input.trim() || sending || startingNewConversation}
                 title={running ? t("steerMessage") : t("sendMessage")}
                 aria-label={running ? t("steerMessage") : t("sendMessage")}
               >
@@ -4118,6 +4267,38 @@ function TurnStatusNotice({ item }: { item: TimelineItem }) {
   );
 }
 
+function ReasoningSummaryView({ items }: { items: TimelineItem[] }) {
+  const { t } = useI18n();
+  return (
+    <>
+      {items.map((item) =>
+        item.type === "reasoning" ? (
+          <details
+            className="timeline-card reasoning-card reasoning-card-inline"
+            key={item.id}
+          >
+            <summary>
+              <Brain size={15} />
+              <span>{t("reasoning")}</span>
+              <span className="timeline-status">
+                {statusLabel(item.status, t)}
+              </span>
+              <ChevronDown size={14} className="summary-chevron" />
+            </summary>
+            {item.summary && <pre>{item.summary}</pre>}
+            {item.content && (
+              <>
+                <div className="timeline-subtitle">{t("reasoningDetails")}</div>
+                <pre>{item.content}</pre>
+              </>
+            )}
+          </details>
+        ) : null,
+      )}
+    </>
+  );
+}
+
 function ExecutionProcessView({
   conversationId,
   turnId,
@@ -4278,12 +4459,14 @@ function TimelineItemView({
   item,
   conversationId,
   repositoryId,
+  reasoningItems,
   showProcessToggle = true,
   showOrphanProcessToggle = false,
 }: {
   item: TimelineItem;
   conversationId: string | null;
   repositoryId: string;
+  reasoningItems?: TimelineItem[];
   showProcessToggle?: boolean;
   showOrphanProcessToggle?: boolean;
 }) {
@@ -4362,6 +4545,9 @@ function TimelineItemView({
         </div>
         <div className="message-body">
           <div className="message-role">{t("canopyStudio")}</div>
+          {reasoningItems?.length ? (
+            <ReasoningSummaryView items={reasoningItems} />
+          ) : null}
           {canShowExecutionProcess && (
             <ExecutionProcessView
               conversationId={conversationId}
@@ -4386,21 +4572,15 @@ function TimelineItemView({
 
   if (item.type === "reasoning") {
     return (
-      <details className="timeline-card reasoning-card">
-        <summary>
-          <Brain size={15} />
-          <span>{t("reasoning")}</span>
-          <span className="timeline-status">{statusLabel(item.status, t)}</span>
-          <ChevronDown size={14} className="summary-chevron" />
-        </summary>
-        {item.summary && <pre>{item.summary}</pre>}
-        {item.content && (
-          <>
-            <div className="timeline-subtitle">{t("reasoningDetails")}</div>
-            <pre>{item.content}</pre>
-          </>
-        )}
-      </details>
+      <article className="message message-assistant">
+        <div className="message-avatar">
+          <div className="mini-parallel-mark"><ParallelMark /></div>
+        </div>
+        <div className="message-body">
+          <div className="message-role">{t("canopyStudio")}</div>
+          <ReasoningSummaryView items={[item]} />
+        </div>
+      </article>
     );
   }
 
@@ -4982,6 +5162,114 @@ function DiffView({ diff }: { diff: string }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function DeleteWorktreeDialog({
+  repositoryId,
+  repositoryName,
+  worktree,
+  onClose,
+  onDeleted,
+}: {
+  repositoryId: string;
+  repositoryName: string;
+  worktree: WorktreeSummary;
+  onClose: () => void;
+  onDeleted: (result: RemoveWorktreeResult) => void;
+}) {
+  const { t } = useI18n();
+  const [deleteBranch, setDeleteBranch] = useState(true);
+  const [force, setForce] = useState(false);
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.removeWorktree(repositoryId, {
+        repositoryId,
+        worktreePath: worktree.path,
+        deleteBranch: worktree.detached ? false : deleteBranch,
+        force,
+      }),
+    onSuccess: onDeleted,
+  });
+  const blockedByChanges = worktree.dirty && !force;
+  const blockedByLock = worktree.locked;
+
+  return (
+    <Modal title={t("deleteWorktreeTitle")} onClose={onClose}>
+      <p className="modal-copy">{t("deleteWorktreeDescription")}</p>
+      <div className="merge-row">
+        <span>{t("project")}</span>
+        <span>{repositoryName}</span>
+      </div>
+      <div className="merge-row">
+        <span>{t("sourceBranch")}</span>
+        <code title={worktree.branchName}>{worktreeLabel(worktree)}</code>
+      </div>
+      <div className="merge-row">
+        <span>{t("worktreePathLabel")}</span>
+        <code title={worktree.path}>{worktree.path}</code>
+      </div>
+
+      {!worktree.detached && (
+        <label className="settings-toggle delete-worktree-option">
+          <input
+            type="checkbox"
+            checked={deleteBranch}
+            onChange={(event) => setDeleteBranch(event.target.checked)}
+          />
+          <span>
+            <strong>{t("deleteWorktreeBranch")}</strong>
+            <small>{t("deleteWorktreeBranchHint")}</small>
+          </span>
+        </label>
+      )}
+
+      {worktree.dirty && (
+        <label className="settings-toggle delete-worktree-option delete-worktree-danger">
+          <input
+            type="checkbox"
+            checked={force}
+            onChange={(event) => setForce(event.target.checked)}
+          />
+          <span>
+            <strong>{t("deleteWorktreeForce")}</strong>
+            <small>{t("deleteWorktreeForceHint")}</small>
+          </span>
+        </label>
+      )}
+
+      {blockedByLock && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {t("worktreeLockedRemove")}
+        </div>
+      )}
+      {mutation.error && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {mutation.error.message || t("deleteWorktreeError")}
+        </div>
+      )}
+
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="danger-button compact"
+          disabled={blockedByChanges || blockedByLock || mutation.isPending}
+          onClick={() => mutation.mutate()}
+        >
+          {mutation.isPending && (
+            <LoaderCircle size={13} className="spin" />
+          )}
+          {mutation.isPending
+            ? t("deleteWorktreeDeleting")
+            : t("deleteWorktreeConfirm")}
+        </button>
+      </div>
+    </Modal>
   );
 }
 

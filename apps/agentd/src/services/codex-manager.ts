@@ -11,6 +11,7 @@ import {
   type CodexServerRequest,
 } from "@canopy-studio/codex-client";
 import type { CodexV2 } from "@canopy-studio/codex-protocol";
+import path from "node:path";
 import { AssetRegistry } from "./assets";
 import { toTimelineItem } from "./timeline";
 
@@ -42,6 +43,14 @@ function isUnmaterializedThreadError(error: unknown): boolean {
   );
 }
 
+function sameWorktreePath(left: string, right: string): boolean {
+  const normalizedLeft = path.resolve(left);
+  const normalizedRight = path.resolve(right);
+  return process.platform === "win32"
+    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
+    : normalizedLeft === normalizedRight;
+}
+
 export class CodexManager {
   private readonly client: CodexAppServerClient;
   private readonly codexYolo: boolean;
@@ -49,7 +58,9 @@ export class CodexManager {
   private readonly loadedThreads = new Set<string>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly activeTurnIds = new Set<string>();
+  private readonly activeTurnThreads = new Map<string, string>();
   private readonly threadCwd = new Map<string, string>();
+  private readonly draftConversations = new Map<string, ConversationSummary>();
   readonly assets: AssetRegistry;
   private itemListingSupported: boolean | null = null;
 
@@ -89,7 +100,9 @@ export class CodexManager {
     this.conversationIdByThread.set(response.thread.id, response.thread.id);
     this.threadCwd.set(response.thread.id, response.thread.cwd);
     this.loadedThreads.add(response.thread.id);
-    return this.toConversationSummary(response.thread, repositoryId);
+    const conversation = this.toConversationSummary(response.thread, repositoryId);
+    this.draftConversations.set(conversation.id, conversation);
+    return conversation;
   }
 
   async listConversations(
@@ -105,6 +118,7 @@ export class CodexManager {
       sourceKinds: ["cli", "vscode", "appServer"],
     });
     return response.data.map((thread) => {
+      this.draftConversations.delete(thread.id);
       this.threadCwd.set(thread.id, thread.cwd);
       return this.toConversationSummary(thread, repositoryId);
     });
@@ -121,10 +135,26 @@ export class CodexManager {
     hasMore: boolean;
   }> {
     await this.client.ensureStarted();
-    const { thread } = await this.client.readThread({ threadId });
+    let thread: CodexV2.Thread;
+    try {
+      ({ thread } = await this.client.readThread({ threadId }));
+    } catch (error) {
+      const draft = this.draftConversations.get(threadId);
+      if (!draft) throw error;
+      return {
+        conversation:
+          repositoryId && repositoryId !== draft.repositoryId
+            ? { ...draft, repositoryId }
+            : draft,
+        timeline: [],
+        olderCursor: null,
+        hasMore: false,
+      };
+    }
     this.conversationIdByThread.set(thread.id, thread.id);
     this.threadCwd.set(thread.id, thread.cwd);
     const conversation = this.toConversationSummary(thread, repositoryId);
+    this.draftConversations.delete(thread.id);
     try {
       const exchangeLimit = Math.min(20, Math.max(1, options.limit ?? 5));
       const turns: CodexV2.Turn[] = [];
@@ -381,9 +411,19 @@ export class CodexManager {
     repositoryId = "",
   ): Promise<ConversationSummary> {
     await this.client.ensureStarted();
-    const { thread } = await this.client.readThread({ threadId });
+    let thread: CodexV2.Thread;
+    try {
+      ({ thread } = await this.client.readThread({ threadId }));
+    } catch (error) {
+      const draft = this.draftConversations.get(threadId);
+      if (!draft) throw error;
+      return repositoryId && repositoryId !== draft.repositoryId
+        ? { ...draft, repositoryId }
+        : draft;
+    }
     this.conversationIdByThread.set(thread.id, thread.id);
     this.threadCwd.set(thread.id, thread.cwd);
+    this.draftConversations.delete(thread.id);
     return this.toConversationSummary(thread, repositoryId);
   }
 
@@ -411,7 +451,7 @@ export class CodexManager {
       );
       this.loadedThreads.add(conversation.codexThreadId);
     }
-    return this.client.startTurn({
+    const response = await this.client.startTurn({
       threadId: conversation.codexThreadId,
       input: [{ type: "text", text, text_elements: [] }],
       sandboxPolicy: this.codexYolo
@@ -424,6 +464,12 @@ export class CodexManager {
             excludeSlashTmp: false,
           },
     });
+    this.activeTurnIds.add(response.turn.id);
+    this.activeTurnThreads.set(
+      response.turn.id,
+      conversation.codexThreadId,
+    );
+    return response;
   }
 
   async steerTurn(
@@ -448,6 +494,25 @@ export class CodexManager {
 
   activeTurnCount(): number {
     return this.activeTurnIds.size;
+  }
+
+  activeTurnCountForWorktree(worktreePath: string): number {
+    let count = 0;
+    for (const threadId of this.activeTurnThreads.values()) {
+      const cwd = this.threadCwd.get(threadId);
+      if (cwd && sameWorktreePath(cwd, worktreePath)) count += 1;
+    }
+    return count;
+  }
+
+  forgetWorktree(worktreePath: string): void {
+    for (const [threadId, cwd] of this.threadCwd) {
+      if (!sameWorktreePath(cwd, worktreePath)) continue;
+      this.threadCwd.delete(threadId);
+      this.loadedThreads.delete(threadId);
+      this.conversationIdByThread.delete(threadId);
+      this.draftConversations.delete(threadId);
+    }
   }
 
   respondApproval(
@@ -767,6 +832,8 @@ export class CodexManager {
       | undefined;
     if (notification.method === "turn/started" && turn?.id) {
       this.activeTurnIds.add(turn.id);
+      this.activeTurnThreads.set(turn.id, threadId);
+      this.draftConversations.delete(threadId);
       this.emit(conversationId, {
         type: "turn.started",
         conversationId,
@@ -777,6 +844,7 @@ export class CodexManager {
 
     if (notification.method === "turn/completed" && turn?.id) {
       this.activeTurnIds.delete(turn.id);
+      this.activeTurnThreads.delete(turn.id);
       this.emit(conversationId, {
         type: "turn.completed",
         conversationId,

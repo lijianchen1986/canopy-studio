@@ -62,6 +62,13 @@ export const mergeWorktreeInputSchema = z.object({
   targetBranch: z.string().trim().min(1),
 });
 
+export const removeWorktreeInputSchema = z.object({
+  repositoryId: z.string().min(1),
+  worktreePath: z.string().trim().min(1),
+  deleteBranch: z.boolean().optional().default(true),
+  force: z.boolean().optional().default(false),
+});
+
 const settingsText = z.string().max(4_096).optional();
 
 export const updateSettingsInputSchema = z.object({
@@ -133,6 +140,9 @@ export type StartTurnInput = z.infer<typeof startTurnInputSchema>;
 export type SteerTurnInput = z.infer<typeof steerTurnInputSchema>;
 export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
 export type MergeWorktreeInput = z.infer<typeof mergeWorktreeInputSchema>;
+export type RemoveWorktreeInput = z.infer<
+  typeof removeWorktreeInputSchema
+>;
 export type UpdateSettingsInput = z.infer<typeof updateSettingsInputSchema>;
 
 export interface WorktreeSummary {
@@ -190,6 +200,12 @@ export interface MergeWorktreeResult {
   output: string;
 }
 
+export interface RemoveWorktreeResult {
+  worktreePath: string;
+  branchName: string | null;
+  branchDeleted: boolean;
+}
+
 export type ConversationStatus = "idle" | "running" | "error";
 
 export interface ConversationSummary {
@@ -212,6 +228,13 @@ export interface WorktreeConversationEvent extends WorktreeConversationState {
   type: "worktree.conversation";
   repositoryId: string;
   worktreePath: string;
+}
+
+export interface RepositoryWorktreesChangedEvent {
+  type: "repository.worktrees.changed";
+  repositoryId: string;
+  worktreePath: string;
+  action: "removed";
 }
 
 interface EventBase {
