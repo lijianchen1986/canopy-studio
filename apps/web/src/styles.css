@@ -2512,6 +2512,39 @@ button {
   padding-bottom: 36px;
 }
 
+.history-page-control {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 0 auto 14px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.history-page-control button {
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted-strong);
+  cursor: pointer;
+}
+
+.history-page-control button:hover {
+  border-color: rgba(141, 216, 174, 0.24);
+  color: var(--accent);
+}
+
+.history-page-error {
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--danger);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .empty-icon {
   display: grid;
   width: 50px;

@@ -97,18 +97,65 @@ export class CodexManager {
   async getConversationDetail(
     threadId: string,
     repositoryId: string,
+    options: { cursor?: string | null; limit?: number } = {},
   ): Promise<{
     conversation: ConversationSummary;
     timeline: TimelineItem[];
+    olderCursor: string | null;
+    hasMore: boolean;
   }> {
     await this.client.ensureStarted();
     const { thread } = await this.client.readThread({ threadId });
     this.conversationIdByThread.set(thread.id, thread.id);
     this.threadCwd.set(thread.id, thread.cwd);
-    return {
-      conversation: this.toConversationSummary(thread, repositoryId),
-      timeline: await this.readTimeline(thread.id, thread.cwd),
-    };
+    const conversation = this.toConversationSummary(thread, repositoryId);
+    try {
+      const page = await this.client.listThreadItems({
+        threadId: thread.id,
+        cursor: options.cursor ?? null,
+        limit: Math.min(200, Math.max(1, options.limit ?? 100)),
+        sortDirection: "desc",
+      });
+      const entries = await this.completeDeferredItems(thread.id, page.data);
+      const timeline = [...entries]
+        .reverse()
+        .map((entry) =>
+          toTimelineItem(
+            entry.item,
+            entry.turnId,
+            {
+              startedAtMs: entry.startedAtMs ?? undefined,
+              completedAtMs: entry.completedAtMs ?? undefined,
+            },
+            this.assetContextFor(thread.id),
+          ),
+        );
+      return {
+        conversation,
+        timeline,
+        olderCursor: page.nextCursor,
+        hasMore: Boolean(page.nextCursor),
+      };
+    } catch (error) {
+      if (!isUnsupportedMethodError(error)) throw error;
+      return {
+        conversation,
+        timeline: await this.readTimeline(thread.id, thread.cwd),
+        olderCursor: null,
+        hasMore: false,
+      };
+    }
+  }
+
+  private assetContextFor(threadId: string) {
+    const cwd = this.threadCwd.get(threadId);
+    return cwd
+      ? {
+          conversationId: threadId,
+          cwd,
+          registry: this.assets,
+        }
+      : undefined;
   }
 
   private async readTimeline(
@@ -279,6 +326,13 @@ export class CodexManager {
       items.push(...page.data);
       cursor = page.nextCursor;
     } while (cursor);
+    return this.completeDeferredItems(threadId, items);
+  }
+
+  private async completeDeferredItems(
+    threadId: string,
+    items: CodexV2.ThreadItemEntry[],
+  ): Promise<CodexV2.ThreadItemEntry[]> {
     const deferredByTurn = new Map<string, string[]>();
     for (const entry of items) {
       if (!entry.outputDeferred) continue;

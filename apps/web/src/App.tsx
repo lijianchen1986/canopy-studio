@@ -178,11 +178,53 @@ function isDesktopDevice(): boolean {
   return !mobileUserAgent && !coarsePointer;
 }
 
+function eventIdentity(event: CanopyStudioEvent): string {
+  if (event.type === "timeline.item") {
+    return `timeline.item:${event.payload.item.id}`;
+  }
+  if (event.type === "timeline.fileChanges") {
+    return `timeline.fileChanges:${event.payload.itemId}`;
+  }
+  if (event.type === "timeline.plan") {
+    return `timeline.plan:${event.payload.turnId}`;
+  }
+  if (event.type === "timeline.progress") {
+    return `timeline.progress:${event.seq}`;
+  }
+  if (event.type === "timeline.delta") {
+    return `timeline.delta:${event.seq}`;
+  }
+  if (event.type === "turn.started" || event.type === "turn.completed") {
+    return `${event.type}:${event.payload.turnId}`;
+  }
+  if (event.type === "turn.diff") {
+    return `turn.diff:${event.payload.turnId}`;
+  }
+  if (event.type === "approval.requested") {
+    return `approval.requested:${event.payload.requestId}`;
+  }
+  if (event.type === "approval.resolved") {
+    return `approval.resolved:${event.payload.requestId}`;
+  }
+  return `${event.type}:${event.seq}`;
+}
+
 function mergeEvents(current: CanopyStudioEvent[], incoming: CanopyStudioEvent[]) {
-  const bySequence = new Map<number, CanopyStudioEvent>();
-  for (const event of current) bySequence.set(event.seq, event);
-  for (const event of incoming) bySequence.set(event.seq, event);
-  return [...bySequence.values()].sort((left, right) => left.seq - right.seq);
+  const merged = [...current];
+  const positions = new Map(
+    current.map((event, index) => [eventIdentity(event), index]),
+  );
+  for (const event of incoming) {
+    const identity = eventIdentity(event);
+    const position = positions.get(identity);
+    if (position === undefined) {
+      positions.set(identity, merged.length);
+      merged.push(event);
+    } else {
+      merged[position] = event;
+    }
+  }
+  return merged;
 }
 
 function isWorktreeConversationEvent(
@@ -1938,6 +1980,10 @@ function ChatPanel({
   const { t, formatDateTime } = useI18n();
   const [conversation, setConversation] = useState<ConversationSummary | null>(null);
   const [events, setEvents] = useState<CanopyStudioEvent[]>([]);
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
+  const [olderHistoryError, setOlderHistoryError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [startingNewConversation, setStartingNewConversation] = useState(false);
@@ -1959,6 +2005,14 @@ function ChatPanel({
   const questionRailCloseTimerRef = useRef<number | undefined>(undefined);
   const conversationScrollTopRef = useRef(0);
   const keepConversationAtBottomRef = useRef(true);
+  const olderCursorRef = useRef<string | null>(null);
+  const hasMoreHistoryRef = useRef(false);
+  const loadingOlderHistoryRef = useRef(false);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const scrollAnchorRef = useRef<{
+    height: number;
+    top: number;
+  } | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [questionRailOpen, setQuestionRailOpen] = useState(false);
@@ -2128,72 +2182,111 @@ function ChatPanel({
 
   useEffect(() => {
     if (!session.conversationId) {
+      activeConversationIdRef.current = null;
       setConversation(null);
       setEvents([]);
+      setOlderCursor(null);
+      setHasMoreHistory(false);
+      setLoadingOlderHistory(false);
+      setOlderHistoryError(null);
+      olderCursorRef.current = null;
+      hasMoreHistoryRef.current = false;
+      loadingOlderHistoryRef.current = false;
       return;
     }
-    let cancelled = false;
-    void api
-      .conversation(session.conversationId, session.repositoryId)
-      .then((detail) => {
-        if (cancelled) return;
-        setConversation(detail.conversation);
-        setEvents(
-          timelineToEvents(detail.conversation.id, detail.timeline),
-        );
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setSubmitError(
-            error instanceof Error ? error.message : t("loadConversationError"),
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [session.conversationId, session.repositoryId]);
-
-  useEffect(() => {
-    const conversationId = conversation?.id ?? session.conversationId;
-    if (!conversationId) return;
+    const conversationId = session.conversationId;
+    activeConversationIdRef.current = conversationId;
 
     let socket: WebSocket | null = null;
     let retryTimer: number | undefined;
     let disposed = false;
     let connectionId = 0;
+    let hasConnected = false;
+    let loadedInitial = false;
+    let initialLoading = false;
+    let loadingTimeline = true;
+    let bufferedEvents: CanopyStudioEvent[] = [];
+
+    const finishBufferedEvents = () => {
+      loadingTimeline = false;
+      if (bufferedEvents.length) {
+        setEvents((current) => mergeEvents(current, bufferedEvents));
+        bufferedEvents = [];
+      }
+    };
+
+    const loadInitial = async () => {
+      if (loadedInitial || initialLoading) return;
+      initialLoading = true;
+      setOlderHistoryError(null);
+      try {
+        const detail = await api.conversation(
+          conversationId,
+          session.repositoryId,
+          { limit: 100 },
+        );
+        if (disposed) return;
+        loadedInitial = true;
+        setConversation(detail.conversation);
+        setOlderCursor(detail.olderCursor);
+        olderCursorRef.current = detail.olderCursor;
+        setHasMoreHistory(detail.hasMore);
+        hasMoreHistoryRef.current = detail.hasMore;
+        const pageEvents = timelineToEvents(
+          detail.conversation.id,
+          detail.timeline,
+        );
+        setEvents(mergeEvents(pageEvents, bufferedEvents));
+        bufferedEvents = [];
+        loadingTimeline = false;
+        keepConversationAtBottomRef.current = true;
+      } catch (error) {
+        if (disposed) return;
+        loadingTimeline = false;
+        finishBufferedEvents();
+        setSubmitError(
+          error instanceof Error ? error.message : t("loadConversationError"),
+        );
+      } finally {
+        initialLoading = false;
+      }
+    };
+
+    const syncLatest = async (currentConnection: number) => {
+      loadingTimeline = true;
+      try {
+        const detail = await api.conversation(
+          conversationId,
+          session.repositoryId,
+          { limit: 100 },
+        );
+        if (disposed || currentConnection !== connectionId) return;
+        const latestEvents = mergeEvents(
+          timelineToEvents(detail.conversation.id, detail.timeline),
+          bufferedEvents,
+        );
+        bufferedEvents = [];
+        setEvents((current) => mergeEvents(current, latestEvents));
+        setConversation(detail.conversation);
+        loadingTimeline = false;
+      } catch {
+        if (disposed || currentConnection !== connectionId) return;
+        finishBufferedEvents();
+      }
+    };
 
     const connect = () => {
       if (disposed) return;
       const currentConnection = connectionId + 1;
       connectionId = currentConnection;
-      let loadingTimeline = true;
-      let bufferedEvents: CanopyStudioEvent[] = [];
       socket = new WebSocket(websocketUrl());
       socket.onopen = () => {
-        void api
-          .conversation(conversationId, session.repositoryId)
-          .then((detail) => {
-            if (disposed || currentConnection !== connectionId) return;
-            loadingTimeline = false;
-            setEvents(
-              mergeEvents(
-                timelineToEvents(
-                  detail.conversation.id,
-                  detail.timeline,
-                ),
-                bufferedEvents,
-              ),
-            );
-            bufferedEvents = [];
-            setConversation(detail.conversation);
-          })
-          .catch(() => {
-            if (disposed || currentConnection !== connectionId) return;
-            loadingTimeline = false;
-            setEvents((current) => mergeEvents(current, bufferedEvents));
-            bufferedEvents = [];
-          });
+        if (hasConnected && loadedInitial) {
+          void syncLatest(currentConnection);
+        } else if (hasConnected) {
+          void loadInitial();
+        }
+        hasConnected = true;
       };
       socket.onmessage = (message) => {
         const event = JSON.parse(message.data as string) as CanopyStudioEvent;
@@ -2209,19 +2302,29 @@ function ChatPanel({
       };
     };
     connect();
+    void loadInitial();
 
     return () => {
       disposed = true;
       if (retryTimer) window.clearTimeout(retryTimer);
       socket?.close();
     };
-  }, [conversation?.id, session.conversationId, session.repositoryId]);
+  }, [session.conversationId, session.repositoryId]);
 
   useEffect(() => {
     if (mode !== "conversation") return;
     const node = scrollRef.current;
     if (!node) return;
     const frame = requestAnimationFrame(() => {
+      const anchor = scrollAnchorRef.current;
+      if (anchor) {
+        scrollAnchorRef.current = null;
+        node.scrollTop =
+          anchor.top + node.scrollHeight - anchor.height;
+        conversationScrollTopRef.current = node.scrollTop;
+        setShowScrollToBottom(true);
+        return;
+      }
       if (keepConversationAtBottomRef.current) {
         node.scrollTop = node.scrollHeight;
         setShowScrollToBottom(false);
@@ -2231,6 +2334,60 @@ function ChatPanel({
     });
     return () => cancelAnimationFrame(frame);
   }, [events, mode, sending]);
+
+  const loadOlderHistory = async () => {
+    const cursor = olderCursorRef.current;
+    const conversationId =
+      activeConversationIdRef.current ??
+      conversation?.id ??
+      session.conversationId;
+    if (
+      !cursor ||
+      !conversationId ||
+      loadingOlderHistoryRef.current ||
+      !hasMoreHistoryRef.current
+    ) {
+      return;
+    }
+
+    const node = scrollRef.current;
+    scrollAnchorRef.current = node
+      ? { height: node.scrollHeight, top: node.scrollTop }
+      : null;
+    loadingOlderHistoryRef.current = true;
+    setLoadingOlderHistory(true);
+    setOlderHistoryError(null);
+    try {
+      const detail = await api.conversation(
+        conversationId,
+        session.repositoryId,
+        { cursor, limit: 100 },
+      );
+      if (activeConversationIdRef.current !== conversationId) return;
+      setConversation(detail.conversation);
+      setOlderCursor(detail.olderCursor);
+      olderCursorRef.current = detail.olderCursor;
+      setHasMoreHistory(detail.hasMore);
+      hasMoreHistoryRef.current = detail.hasMore;
+      const pageEvents = timelineToEvents(
+        detail.conversation.id,
+        detail.timeline,
+      );
+      setEvents((current) => mergeEvents(pageEvents, current));
+    } catch (error) {
+      if (activeConversationIdRef.current === conversationId) {
+        scrollAnchorRef.current = null;
+        setOlderHistoryError(
+          error instanceof Error ? error.message : t("loadConversationError"),
+        );
+      }
+    } finally {
+      if (activeConversationIdRef.current === conversationId) {
+        loadingOlderHistoryRef.current = false;
+        setLoadingOlderHistory(false);
+      }
+    }
+  };
 
   const handleConversationScroll = () => {
     const node = scrollRef.current;
@@ -2242,6 +2399,13 @@ function ChatPanel({
     keepConversationAtBottomRef.current = atBottom;
     setShowScrollToBottom(!atBottom);
     updateActiveQuestion();
+    if (
+      node.scrollTop < 120 &&
+      hasMoreHistoryRef.current &&
+      !loadingOlderHistoryRef.current
+    ) {
+      void loadOlderHistory();
+    }
   };
 
   useEffect(() => {
@@ -2980,6 +3144,25 @@ function ChatPanel({
                     : ""
                 }`}
               >
+          {hasMoreHistory && (
+            <div className="history-page-control">
+              {loadingOlderHistory ? (
+                <>
+                  <LoaderCircle size={14} className="spin" />
+                  <span>{t("loadingEarlierHistory")}</span>
+                </>
+              ) : (
+                <button type="button" onClick={() => void loadOlderHistory()}>
+                  {olderHistoryError
+                    ? t("retryEarlierHistory")
+                    : t("loadEarlierHistory")}
+                </button>
+              )}
+              {olderHistoryError && !loadingOlderHistory && (
+                <span className="history-page-error">{olderHistoryError}</span>
+              )}
+            </div>
+          )}
           {view.timeline.length === 0 && !running && (
             <div className="empty-conversation">
               <div className="empty-icon">

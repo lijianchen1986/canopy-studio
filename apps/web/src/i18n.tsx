@@ -288,6 +288,9 @@ const zh = {
   downloadAsset: "下载",
   sourceAsset: "来源文件",
   generatedImageUnavailable: "图片内容当前不可用",
+  loadingEarlierHistory: "正在加载更早的消息",
+  loadEarlierHistory: "加载更早的消息",
+  retryEarlierHistory: "重新加载更早的消息",
   subAgent: "子代理活动",
 } satisfies Record<string, string>;
 
@@ -588,6 +591,9 @@ const en: Record<TranslationKey, string> = {
   downloadAsset: "Download",
   sourceAsset: "Source file",
   generatedImageUnavailable: "Image content is unavailable",
+  loadingEarlierHistory: "Loading earlier messages",
+  loadEarlierHistory: "Load earlier messages",
+  retryEarlierHistory: "Retry earlier messages",
   subAgent: "Sub-agent activity",
 };
 

@@ -404,6 +404,8 @@ export type EventDraft = CanopyStudioEvent extends infer T
 export interface ConversationDetail {
   conversation: ConversationSummary;
   timeline: TimelineItem[];
+  olderCursor: string | null;
+  hasMore: boolean;
 }
 
 export interface RuntimeStatus {

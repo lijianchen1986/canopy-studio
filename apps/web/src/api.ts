@@ -121,9 +121,17 @@ export const api = {
         }),
       },
     ),
-  conversation: (id: string, repositoryId: string, after = 0) =>
+  conversation: (
+    id: string,
+    repositoryId: string,
+    options?: { cursor?: string | null; limit?: number },
+  ) =>
     request<ConversationDetail>(
-      `/api/conversations/${encodeURIComponent(id)}?repositoryId=${encodeURIComponent(repositoryId)}&after=${after}`,
+      `/api/conversations/${encodeURIComponent(id)}?repositoryId=${encodeURIComponent(repositoryId)}${
+        options?.cursor
+          ? `&cursor=${encodeURIComponent(options.cursor)}`
+          : ""
+      }${options?.limit ? `&limit=${options.limit}` : ""}`,
     ),
   createConversation: (repositoryId: string, worktreePath: string) =>
     request<ConversationSummary>("/api/conversations", {
