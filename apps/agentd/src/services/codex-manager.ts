@@ -116,8 +116,7 @@ export class CodexManager {
         limit: Math.min(200, Math.max(1, options.limit ?? 100)),
         sortDirection: "desc",
       });
-      const entries = await this.completeDeferredItems(thread.id, page.data);
-      const timeline = [...entries]
+      const timeline = [...page.data]
         .reverse()
         .map((entry) =>
           toTimelineItem(
@@ -145,6 +144,52 @@ export class CodexManager {
         hasMore: false,
       };
     }
+  }
+
+  async getConversationItem(
+    threadId: string,
+    turnId: string,
+    itemId: string,
+  ): Promise<TimelineItem> {
+    await this.client.ensureStarted();
+    const { thread } = await this.client.readThread({ threadId });
+    this.conversationIdByThread.set(thread.id, thread.id);
+    this.threadCwd.set(thread.id, thread.cwd);
+    let entry: CodexV2.ThreadItemEntry | undefined;
+    try {
+      const response = await this.client.readThreadItems({
+        threadId,
+        turnId,
+        itemIds: [itemId],
+      });
+      entry = response.data.find((candidate) => candidate.item.id === itemId);
+    } catch {
+      const fullThread = await this.client.readThread({
+        threadId,
+        includeTurns: true,
+      });
+      entry = fullThread.thread.turns
+        .find((turn) => turn.id === turnId)
+        ?.items.map((item, index) => ({
+          turnId,
+          item,
+          startedAtMs: item.startedAtMs ?? null,
+          completedAtMs: item.completedAtMs ?? null,
+          _index: index,
+        }))
+        .find((candidate) => candidate.item.id === itemId);
+    }
+    if (!entry) throw new Error("Conversation item not found.");
+    return toTimelineItem(
+      entry.item,
+      entry.turnId,
+      {
+        startedAtMs: entry.startedAtMs ?? undefined,
+        completedAtMs: entry.completedAtMs ?? undefined,
+      },
+      this.assetContextFor(thread.id),
+      { full: true },
+    );
   }
 
   private assetContextFor(threadId: string) {
@@ -480,17 +525,7 @@ export class CodexManager {
       params.itemId &&
       typeof params.delta === "string"
     ) {
-      this.emit(conversationId, {
-        type: "timeline.delta",
-        conversationId,
-        payload: {
-          threadId,
-          turnId: String(params.turnId),
-          itemId: String(params.itemId),
-          kind: "commandOutput",
-          delta: params.delta,
-        },
-      });
+      // Command output is fetched on demand from the completed item.
       return;
     }
 
@@ -535,7 +570,7 @@ export class CodexManager {
             change.kind.type === "update" && change.kind.move_path
               ? `update → ${change.kind.move_path}`
               : change.kind.type,
-          diff: change.diff,
+          diff: "",
         }),
       );
       this.emit(conversationId, {
@@ -600,7 +635,8 @@ export class CodexManager {
     if (
       notification.method === "turn/diff/updated" &&
       params.turnId &&
-      typeof params.diff === "string"
+      typeof params.diff === "string" &&
+      params.diff.length <= 4_000
     ) {
       this.emit(conversationId, {
         type: "turn.diff",

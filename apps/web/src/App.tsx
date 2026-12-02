@@ -3173,7 +3173,14 @@ function ChatPanel({
           )}
 
           {view.timeline.map((item) => (
-            <TimelineItemView item={item} key={item.id} />
+            <TimelineItemView
+              item={item}
+              key={item.id}
+              conversationId={
+                conversation?.id ?? session.conversationId ?? null
+              }
+              repositoryId={session.repositoryId}
+            />
           ))}
 
           {view.turnDiff && (
@@ -3599,6 +3606,7 @@ function buildConversationView(
         type: "fileChange",
         changes: event.payload.changes,
         status: "inProgress",
+        detailLoaded: false,
       });
     }
     if (event.type === "timeline.plan") {
@@ -3727,8 +3735,49 @@ function activityLabel(
   return label;
 }
 
-function TimelineItemView({ item }: { item: TimelineItem }) {
+function TimelineItemView({
+  item,
+  conversationId,
+  repositoryId,
+}: {
+  item: TimelineItem;
+  conversationId: string | null;
+  repositoryId: string;
+}) {
   const { t } = useI18n();
+  const [detailItem, setDetailItem] = useState<TimelineItem | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDetailItem(null);
+    setLoadingDetail(false);
+    setDetailError(null);
+  }, [item.id]);
+
+  const loadDetails = async () => {
+    if (
+      !conversationId ||
+      item.detailLoaded !== false ||
+      loadingDetail ||
+      detailItem?.id === item.id
+    ) {
+      return;
+    }
+    setLoadingDetail(true);
+    setDetailError(null);
+    try {
+      setDetailItem(
+        await api.conversationItem(conversationId, item.turnId, item.id),
+      );
+    } catch (error) {
+      setDetailError(
+        error instanceof Error ? error.message : t("loadConversationError"),
+      );
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
 
   if (item.type === "userMessage") {
     return (
@@ -3807,47 +3856,98 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
   }
 
   if (item.type === "commandExecution") {
+    const commandItem =
+      detailItem?.id === item.id &&
+      detailItem.type === "commandExecution"
+        ? detailItem
+        : item;
     return (
-      <details className="timeline-card command-card">
+      <details
+        className="timeline-card command-card"
+        onToggle={(event) => {
+          if (event.currentTarget.open) void loadDetails();
+        }}
+      >
         <summary>
           <Terminal size={15} />
-          <span className="tool-title">{item.command || t("command")}</span>
-          <span className={`timeline-status status-${item.status}`}>
-            {statusLabel(item.status, t)}
+          <span className="tool-title">
+            {commandItem.command || t("command")}
+          </span>
+          <span className={`timeline-status status-${commandItem.status}`}>
+            {statusLabel(commandItem.status, t)}
           </span>
           <ChevronDown size={14} className="summary-chevron" />
         </summary>
         <div className="command-meta">
-          <code>{item.cwd}</code>
-          {item.exitCode !== null && (
-            <span>{t("exitCode")}: {item.exitCode}</span>
+          <code>{commandItem.cwd}</code>
+          {commandItem.exitCode !== null && (
+            <span>{t("exitCode")}: {commandItem.exitCode}</span>
           )}
-          {item.durationMs !== null && (
-            <span>{t("duration")}: {item.durationMs} ms</span>
+          {commandItem.durationMs !== null && (
+            <span>{t("duration")}: {commandItem.durationMs} ms</span>
           )}
         </div>
+        {loadingDetail && (
+          <div className="timeline-detail-state">
+            <LoaderCircle size={13} className="spin" />
+            {t("loadingDetail")}
+          </div>
+        )}
+        {detailError && (
+          <div className="timeline-detail-state timeline-detail-error">
+            {detailError}
+          </div>
+        )}
         <div className="timeline-subtitle">{t("output")}</div>
-        <pre className="command-output">{item.output || t("noOutput")}</pre>
+        {!loadingDetail && (
+          <pre className="command-output">
+            {commandItem.output || t("noOutput")}
+          </pre>
+        )}
       </details>
     );
   }
 
   if (item.type === "fileChange") {
+    const fileItem =
+      detailItem?.id === item.id && detailItem.type === "fileChange"
+        ? detailItem
+        : item;
     return (
-      <details className="timeline-card file-card">
+      <details
+        className="timeline-card file-card"
+        onToggle={(event) => {
+          if (event.currentTarget.open) void loadDetails();
+        }}
+      >
         <summary>
           <FileDiff size={15} />
           <span>{t("fileChanges")}</span>
-          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+          <span className="timeline-status">
+            {statusLabel(fileItem.status, t)}
+          </span>
           <ChevronDown size={14} className="summary-chevron" />
         </summary>
-        {item.changes.map((change) => (
+        {loadingDetail && (
+          <div className="timeline-detail-state">
+            <LoaderCircle size={13} className="spin" />
+            {t("loadingDetail")}
+          </div>
+        )}
+        {detailError && (
+          <div className="timeline-detail-state timeline-detail-error">
+            {detailError}
+          </div>
+        )}
+        {fileItem.changes.map((change) => (
           <div className="file-diff" key={`${change.path}:${change.kind}`}>
             <div className="file-diff-title">
               <span>{change.path}</span>
               <span>{change.kind}</span>
             </div>
-            <pre>{change.diff || t("noDiff")}</pre>
+            {!loadingDetail && (
+              <pre>{change.diff || t("noDiff")}</pre>
+            )}
           </div>
         ))}
       </details>
@@ -3855,28 +3955,50 @@ function TimelineItemView({ item }: { item: TimelineItem }) {
   }
 
   if (item.type === "toolCall") {
+    const toolItem =
+      detailItem?.id === item.id && detailItem.type === "toolCall"
+        ? detailItem
+        : item;
     return (
-      <details className="timeline-card tool-card">
+      <details
+        className="timeline-card tool-card"
+        onToggle={(event) => {
+          if (event.currentTarget.open) void loadDetails();
+        }}
+      >
         <summary>
           <Wrench size={15} />
-          <span className="tool-title">{item.name}</span>
-          <span className="timeline-status">{statusLabel(item.status, t)}</span>
+          <span className="tool-title">{toolItem.name}</span>
+          <span className="timeline-status">
+            {statusLabel(toolItem.status, t)}
+          </span>
           <ChevronDown size={14} className="summary-chevron" />
         </summary>
-        <p>{item.detail}</p>
-        {item.arguments && (
+        <p>{toolItem.detail}</p>
+        {toolItem.arguments && (
           <>
             <div className="timeline-subtitle">{t("arguments")}</div>
-            <pre>{item.arguments}</pre>
+            <pre>{toolItem.arguments}</pre>
           </>
         )}
-        {item.result && (
+        {loadingDetail && (
+          <div className="timeline-detail-state">
+            <LoaderCircle size={13} className="spin" />
+            {t("loadingDetail")}
+          </div>
+        )}
+        {detailError && (
+          <div className="timeline-detail-state timeline-detail-error">
+            {detailError}
+          </div>
+        )}
+        {!loadingDetail && toolItem.result && (
           <>
             <div className="timeline-subtitle">{t("output")}</div>
-            <pre>{item.result}</pre>
+            <pre>{toolItem.result}</pre>
           </>
         )}
-        <TimelineAssets assets={item.assets} compact />
+        <TimelineAssets assets={toolItem.assets} compact />
       </details>
     );
   }

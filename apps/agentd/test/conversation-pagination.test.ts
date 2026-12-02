@@ -4,15 +4,21 @@ import type { CodexManager } from "../src/services/codex-manager";
 import type { CanopyStudioStore } from "@canopy-studio/storage";
 import { registerConversationRoutes } from "../src/routes/conversations";
 
-function routeApp(getConversationDetail = vi.fn()) {
+function routeApp(
+  getConversationDetail = vi.fn(),
+  getConversationItem = vi.fn(),
+) {
   const app = Fastify();
   registerConversationRoutes(app, {
     store: {} as CanopyStudioStore,
-    codex: { getConversationDetail } as unknown as CodexManager,
+    codex: {
+      getConversationDetail,
+      getConversationItem,
+    } as unknown as CodexManager,
     recordEvent: vi.fn() as never,
     broadcastEvent: vi.fn(),
   });
-  return { app, getConversationDetail };
+  return { app, getConversationDetail, getConversationItem };
 }
 
 describe("conversation history pagination", () => {
@@ -52,5 +58,38 @@ describe("conversation history pagination", () => {
 
     expect(response.statusCode).toBe(400);
     expect(getConversationDetail).not.toHaveBeenCalled();
+  });
+
+  it("loads one full item on demand", async () => {
+    const getConversationItem = vi.fn().mockResolvedValue({
+      id: "item-1",
+      turnId: "turn-1",
+      type: "commandExecution",
+      command: "npm test",
+      cwd: "C:\\repo",
+      output: "full output",
+      exitCode: 0,
+      durationMs: 100,
+      detailLoaded: true,
+      startedAt: new Date().toISOString(),
+      status: "completed",
+    });
+    const { app } = routeApp(vi.fn(), getConversationItem);
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/conversations/thread-1/items/item-1?turnId=turn-1",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(getConversationItem).toHaveBeenCalledWith(
+      "thread-1",
+      "turn-1",
+      "item-1",
+    );
+    expect(response.json()).toMatchObject({
+      output: "full output",
+      detailLoaded: true,
+    });
   });
 });

@@ -251,6 +251,7 @@ interface TimelineItemBase {
   startedAt: string;
   completedAt?: string;
   status: string;
+  detailLoaded?: boolean;
   assets?: TimelineAsset[];
 }
 

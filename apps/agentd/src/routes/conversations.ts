@@ -376,6 +376,27 @@ export function registerConversationRoutes(
     }
   });
 
+  app.get(
+    "/api/conversations/:id/items/:itemId",
+    async (request, reply) => {
+      const { id, itemId } = request.params as {
+        id: string;
+        itemId: string;
+      };
+      const query = request.query as { turnId?: string };
+      if (!query.turnId) {
+        return reply.code(400).send({ message: "Missing turn id." });
+      }
+      try {
+        return await codex.getConversationItem(id, query.turnId, itemId);
+      } catch (error) {
+        return reply.code(404).send({
+          message: publicAgentError(error, "Conversation item not found."),
+        });
+      }
+    },
+  );
+
   app.post("/api/conversations/:id/turns", async (request, reply) => {
     const { id } = request.params as { id: string };
     const input = startTurnInputSchema.parse(request.body);

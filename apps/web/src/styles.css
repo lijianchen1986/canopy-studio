@@ -2369,6 +2369,23 @@ button {
   white-space: nowrap;
 }
 
+.command-card > summary {
+  align-items: flex-start;
+}
+
+.command-card .tool-title {
+  overflow: visible;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: pre-wrap;
+}
+
+.command-card > summary .timeline-status,
+.command-card > summary .summary-chevron {
+  margin-top: 1px;
+}
+
 .timeline-status {
   margin-left: auto;
   color: #626d67;
@@ -2440,6 +2457,19 @@ button {
   max-height: 340px;
   overflow-y: auto !important;
   background: transparent;
+}
+
+.timeline-detail-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 2px 5px 22px;
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.timeline-detail-error {
+  color: var(--danger);
 }
 
 .compact-markdown {

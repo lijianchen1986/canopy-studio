@@ -39,6 +39,7 @@ export function toTimelineItem(
   turnId: string,
   lifecycle: { startedAtMs?: number; completedAtMs?: number } = {},
   assetContext?: Omit<AgentAssetContext, "itemId">,
+  detail: { full?: boolean } = {},
 ): TimelineItem {
   const base = {
     id: item.id,
@@ -51,6 +52,7 @@ export function toTimelineItem(
     ),
     status: statusOf(item, lifecycle.completedAtMs),
   };
+  const detailLoaded = detail.full === true;
   const context = assetContext
     ? { ...assetContext, itemId: item.id }
     : undefined;
@@ -100,9 +102,10 @@ export function toTimelineItem(
         type: "commandExecution",
         command: item.command,
         cwd: item.cwd,
-        output: item.aggregatedOutput ?? "",
+        output: detailLoaded ? item.aggregatedOutput ?? "" : "",
         exitCode: item.exitCode,
         durationMs: item.durationMs,
+        detailLoaded,
       };
     case "fileChange":
       return {
@@ -114,8 +117,9 @@ export function toTimelineItem(
             change.kind.type === "update" && change.kind.move_path
               ? `update → ${change.kind.move_path}`
               : change.kind.type,
-          diff: change.diff,
+          diff: detailLoaded ? change.diff : "",
         })),
+        detailLoaded,
       };
     case "mcpToolCall":
       return {
@@ -123,8 +127,9 @@ export function toTimelineItem(
         type: "toolCall",
         name: `${item.server}.${item.tool}`,
         detail: item.error?.message ?? "MCP tool call",
-        arguments: stringify(item.arguments),
-        result: stringify(item.result ?? item.error),
+        arguments: detailLoaded ? stringify(item.arguments) : "",
+        result: detailLoaded ? stringify(item.result ?? item.error) : "",
+        detailLoaded,
       };
     case "dynamicToolCall": {
       const output = context
@@ -135,8 +140,9 @@ export function toTimelineItem(
         type: "toolCall",
         name: item.namespace ? `${item.namespace}.${item.tool}` : item.tool,
         detail: "Dynamic tool call",
-        arguments: stringify(item.arguments),
-        result: output.text,
+        arguments: detailLoaded ? stringify(item.arguments) : "",
+        result: detailLoaded ? output.text : "",
+        detailLoaded,
         ...(output.assets.length ? { assets: output.assets } : {}),
       };
     }
@@ -149,7 +155,8 @@ export function toTimelineItem(
         type: "toolCall",
         name: item.namespace ? `${item.namespace}.${item.name}` : item.name,
         detail: "Tool output",
-        result: output.text,
+        result: detailLoaded ? output.text : "",
+        detailLoaded,
         ...(output.assets.length ? { assets: output.assets } : {}),
       };
     }

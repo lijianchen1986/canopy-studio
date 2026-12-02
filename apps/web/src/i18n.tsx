@@ -291,6 +291,7 @@ const zh = {
   loadingEarlierHistory: "正在加载更早的消息",
   loadEarlierHistory: "加载更早的消息",
   retryEarlierHistory: "重新加载更早的消息",
+  loadingDetail: "正在加载完整内容",
   subAgent: "子代理活动",
 } satisfies Record<string, string>;
 
@@ -594,6 +595,7 @@ const en: Record<TranslationKey, string> = {
   loadingEarlierHistory: "Loading earlier messages",
   loadEarlierHistory: "Load earlier messages",
   retryEarlierHistory: "Retry earlier messages",
+  loadingDetail: "Loading full content",
   subAgent: "Sub-agent activity",
 };
 

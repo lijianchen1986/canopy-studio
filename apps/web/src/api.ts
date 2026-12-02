@@ -11,6 +11,7 @@ import type {
   SettingsSnapshot,
   SettingsUpdateResult,
   SpeechSession,
+  TimelineItem,
   UpdateSettingsInput,
   WorktreeConversationState,
   WorktreeSummary,
@@ -132,6 +133,14 @@ export const api = {
           ? `&cursor=${encodeURIComponent(options.cursor)}`
           : ""
       }${options?.limit ? `&limit=${options.limit}` : ""}`,
+    ),
+  conversationItem: (
+    id: string,
+    turnId: string,
+    itemId: string,
+  ) =>
+    request<TimelineItem>(
+      `/api/conversations/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}?turnId=${encodeURIComponent(turnId)}`,
     ),
   createConversation: (repositoryId: string, worktreePath: string) =>
     request<ConversationSummary>("/api/conversations", {
