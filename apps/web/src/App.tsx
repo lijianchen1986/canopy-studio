@@ -3725,17 +3725,6 @@ function ChatPanel({
             </div>
             {(showScrollToBottom || running) && (
               <div className="composer-floating-actions">
-                {showScrollToBottom && (
-                  <button
-                    type="button"
-                    className="scroll-to-bottom-button"
-                    onClick={scrollToLatest}
-                    title={t("scrollToLatest")}
-                    aria-label={t("scrollToLatest")}
-                  >
-                    <ChevronDown size={18} />
-                  </button>
-                )}
                 {running && (
                   <button
                     type="button"
@@ -3745,6 +3734,17 @@ function ChatPanel({
                     aria-label={t("stopConversation")}
                   >
                     <Square size={12} fill="currentColor" />
+                  </button>
+                )}
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    className="scroll-to-bottom-button"
+                    onClick={scrollToLatest}
+                    title={t("scrollToLatest")}
+                    aria-label={t("scrollToLatest")}
+                  >
+                    <ChevronDown size={18} />
                   </button>
                 )}
               </div>

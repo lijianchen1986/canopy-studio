@@ -32,6 +32,16 @@ function isExperimentalCapabilityError(error: unknown): boolean {
   return message.includes("experimentalApi capability");
 }
 
+function isUnmaterializedThreadError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("not materialized yet") ||
+    message.includes(
+      "thread/turns/list is unavailable before first user message",
+    )
+  );
+}
+
 export class CodexManager {
   private readonly client: CodexAppServerClient;
   private readonly codexYolo: boolean;
@@ -151,6 +161,14 @@ export class CodexManager {
         hasMore: Boolean(cursor),
       };
     } catch (error) {
+      if (isUnmaterializedThreadError(error)) {
+        return {
+          conversation,
+          timeline: [],
+          olderCursor: null,
+          hasMore: false,
+        };
+      }
       if (!isUnsupportedMethodError(error)) throw error;
       return {
         conversation,
