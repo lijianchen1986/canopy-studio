@@ -3835,11 +3835,13 @@ function ExecutionProcessView({
   turnId,
   excludeItemId,
   repositoryId,
+  statusNotice,
 }: {
   conversationId: string | null;
   turnId: string;
   excludeItemId: string;
   repositoryId: string;
+  statusNotice?: ReactNode;
 }) {
   const { t } = useI18n();
   const [items, setItems] = useState<TimelineItem[]>([]);
@@ -3955,6 +3957,7 @@ function ExecutionProcessView({
           <ChevronDown size={13} className="execution-process-chevron" />
         )}
       </button>
+      {statusNotice}
       {error && (
         <div className="timeline-detail-state timeline-detail-error">
           {error}
@@ -4043,17 +4046,19 @@ function TimelineItemView({
           <div className="message-role">{t("you")}</div>
           {item.text && <div className="user-message">{item.text}</div>}
           <TimelineAssets assets={item.assets} compact />
-          <TurnStatusNotice item={item} />
           {showProcessToggle &&
-            showOrphanProcessToggle &&
-            item.summaryOnly === true && (
-              <ExecutionProcessView
-                conversationId={conversationId}
-                turnId={item.turnId}
-                excludeItemId={item.id}
-                repositoryId={repositoryId}
-              />
-            )}
+          showOrphanProcessToggle &&
+          item.summaryOnly === true ? (
+            <ExecutionProcessView
+              conversationId={conversationId}
+              turnId={item.turnId}
+              excludeItemId={item.id}
+              repositoryId={repositoryId}
+              statusNotice={<TurnStatusNotice item={item} />}
+            />
+          ) : (
+            <TurnStatusNotice item={item} />
+          )}
         </div>
       </article>
     );
