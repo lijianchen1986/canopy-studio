@@ -2025,6 +2025,10 @@ button {
   padding-bottom: 36px;
 }
 
+.conversation-column-has-history {
+  padding-top: 18px;
+}
+
 .message {
   display: flex;
   gap: 16px;
@@ -4413,6 +4417,10 @@ button {
     padding-right: 14px;
     padding-bottom: 28px;
     padding-left: 14px;
+  }
+
+  .conversation-column-has-history {
+    padding-top: 14px;
   }
 
   .question-rail {

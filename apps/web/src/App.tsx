@@ -3144,7 +3144,7 @@ function ChatPanel({
                   view.timeline.length === 0 && !running
                     ? "conversation-column-empty"
                     : ""
-                }`}
+                } ${hasMoreHistory ? "conversation-column-has-history" : ""}`}
               >
           {hasMoreHistory && (
             <div className="history-page-control">
