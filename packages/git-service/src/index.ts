@@ -5,6 +5,7 @@ import { execa } from "execa";
 import type {
   GitChangesSummary,
   GitDiffScope,
+  GitPullResult,
   GitStatusFile,
   MergeWorktreeResult,
   RemoveWorktreeResult,
@@ -439,6 +440,56 @@ export async function getGitChanges(
     "-z",
   ]);
   return parseGitStatus(stdout);
+}
+
+export async function pullWorktree(
+  worktreePath: string,
+): Promise<GitPullResult> {
+  const changes = await getGitChanges(worktreePath);
+  if (changes.files.length > 0) {
+    throw new Error("拉取前请先提交或清理当前修改。");
+  }
+  if (!changes.branch) {
+    throw new Error("Detached HEAD 工作树不能拉取。");
+  }
+  if (!changes.upstream) {
+    throw new Error("当前分支没有配置上游分支。");
+  }
+
+  const { stdout: headBefore } = await git(worktreePath, [
+    "rev-parse",
+    "HEAD",
+  ]);
+  const result = await execa(
+    "git",
+    ["-C", worktreePath, "pull", "--ff-only"],
+    {
+      cwd: worktreePath,
+      shell: false,
+      windowsHide: true,
+      reject: false,
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    },
+  );
+  const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+  if (result.exitCode !== 0) {
+    throw new Error(output || "Unable to pull from the upstream branch.");
+  }
+  const { stdout: headAfter } = await git(worktreePath, [
+    "rev-parse",
+    "HEAD",
+  ]);
+
+  return {
+    branch: changes.branch,
+    upstream: changes.upstream,
+    alreadyUpToDate: headBefore.trim() === headAfter.trim(),
+    output,
+  };
 }
 
 async function resolveWorktreeFile(

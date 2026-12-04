@@ -77,6 +77,11 @@ export const switchWorktreeBranchInputSchema = z.object({
   branch: z.string().trim().min(1),
 });
 
+export const renameRepositoryInputSchema = z.object({
+  repositoryId: z.string().min(1),
+  name: z.string().trim().min(1).max(120),
+});
+
 const settingsText = z.string().max(4_096).optional();
 
 export const updateSettingsInputSchema = z.object({
@@ -157,6 +162,9 @@ export type RemoveWorktreeInput = z.infer<
 export type SwitchWorktreeBranchInput = z.infer<
   typeof switchWorktreeBranchInputSchema
 >;
+export type RenameRepositoryInput = z.infer<
+  typeof renameRepositoryInputSchema
+>;
 export type UpdateSettingsInput = z.infer<typeof updateSettingsInputSchema>;
 
 export interface WorktreeSummary {
@@ -204,6 +212,13 @@ export interface GitChangesSummary {
   ahead: number;
   behind: number;
   files: GitStatusFile[];
+}
+
+export interface GitPullResult {
+  branch: string;
+  upstream: string;
+  alreadyUpToDate: boolean;
+  output: string;
 }
 
 export interface MergeWorktreeResult {

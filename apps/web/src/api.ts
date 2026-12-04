@@ -5,6 +5,7 @@ import type {
   DirectoryListing,
   DirectoryRoot,
   GitChangesSummary,
+  GitPullResult,
   RemoveWorktreeInput,
   RemoveWorktreeResult,
   RepositorySummary,
@@ -82,6 +83,14 @@ export const api = {
         body: JSON.stringify(input),
       },
     ),
+  renameRepository: (repositoryId: string, name: string) =>
+    request<RepositorySummary>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/rename`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ name }),
+      },
+    ),
   switchWorktreeBranch: (
     repositoryId: string,
     worktreePath: string,
@@ -101,6 +110,14 @@ export const api = {
   gitChanges: (repositoryId: string, worktreePath: string) =>
     request<GitChangesSummary>(
       `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/changes?worktreePath=${encodeURIComponent(worktreePath)}`,
+    ),
+  pullWorktree: (repositoryId: string, worktreePath: string) =>
+    request<GitPullResult>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/pull`,
+      {
+        method: "POST",
+        body: JSON.stringify({ worktreePath }),
+      },
     ),
   gitDiff: (
     repositoryId: string,

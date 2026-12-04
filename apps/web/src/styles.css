@@ -261,12 +261,30 @@ button {
 
 .repository-heading {
   display: flex;
+  width: 100%;
   align-items: center;
   gap: 3px;
-  padding: 4px 6px 7px;
+  margin: 2px 0;
+  padding: 3px 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: #c8d0cb;
   font-size: 12px;
   font-weight: 600;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.repository-heading:hover,
+.repository-heading:has(:focus-visible) {
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.repository-heading .icon-button:hover {
+  background: transparent;
 }
 
 .repository-toggle {
@@ -287,7 +305,7 @@ button {
 }
 
 .repository-toggle:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: transparent;
 }
 
 .repository-toggle > span {
@@ -302,6 +320,28 @@ button {
   flex: none;
   color: #68736d;
   transition: transform 150ms ease;
+}
+
+.repository-rename-action {
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.repository-heading:hover .repository-rename-action,
+.repository-rename-action:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .repository-rename-action {
+    opacity: 0.7;
+    pointer-events: auto;
+  }
 }
 
 .repository-chevron-collapsed {
@@ -367,6 +407,11 @@ button {
 }
 
 .worktree-row-action:hover {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.worktree-row-action-danger:hover {
   background: rgba(239, 154, 145, 0.1);
   color: var(--danger);
 }
@@ -1975,6 +2020,61 @@ button {
   flex: 1;
   flex-direction: column;
   background: var(--bg);
+}
+
+.git-mode-content {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.git-action-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 16px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 10.5px;
+}
+
+.git-action-notice-success {
+  border-color: rgba(141, 216, 174, 0.2);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.git-action-notice-error {
+  border-color: rgba(239, 154, 145, 0.2);
+  background: rgba(239, 154, 145, 0.055);
+  color: var(--danger);
+}
+
+.git-action-notice > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.git-action-notice > button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.git-action-notice > button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 1;
 }
 
 .git-workspace-body {
@@ -4510,6 +4610,13 @@ button {
 .merge-row code {
   color: var(--accent);
   font-family: "Cascadia Code", Consolas, monospace;
+}
+
+.rename-repository-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .archive-conversation-title {

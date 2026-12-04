@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import {
   createWorktreeInputSchema,
   importRepositoryInputSchema,
+  renameRepositoryInputSchema,
   type RepositorySummary,
 } from "@canopy-studio/contracts";
 import {
@@ -76,6 +77,24 @@ export function registerRepositoryRoutes(
       return reply.code(404).send({ message: "Repository not found." });
     }
     return listLocalBranches(repository.rootPath);
+  });
+
+  app.put("/api/repositories/:id/rename", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const input = renameRepositoryInputSchema.parse({
+      ...(request.body as object),
+      repositoryId: id,
+    });
+    const repository = store.renameRepository(input.repositoryId, input.name);
+    if (!repository) {
+      return reply.code(404).send({ message: "Repository not found." });
+    }
+    return {
+      ...repository,
+      worktrees: withDisplayNames(
+        await listWorktrees(repository.rootPath),
+      ),
+    } satisfies RepositorySummary;
   });
 
   app.post("/api/worktrees", async (request, reply) => {

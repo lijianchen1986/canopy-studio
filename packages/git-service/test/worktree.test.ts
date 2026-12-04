@@ -11,6 +11,7 @@ import {
   listLocalBranches,
   mergeWorktree,
   parseWorktreeList,
+  pullWorktree,
   removeWorktree,
   switchWorktreeBranch,
 } from "../src/index";
@@ -182,6 +183,59 @@ describe("git worktree service", () => {
       "utf8",
     );
     expect(mergedContent.replace(/\r\n/g, "\n")).toBe("merged\n");
+  });
+
+  it("pulls fast-forward changes from the upstream branch", async () => {
+    const root = await createRepository();
+    const remote = `${root}-remote.git`;
+    const clone = `${root}-clone`;
+    temporaryDirectories.push(remote, clone);
+    await execa("git", ["init", "--bare", "--quiet", remote]);
+    await execa("git", ["-C", root, "remote", "add", "origin", remote]);
+    const { stdout: branchOutput } = await execa("git", [
+      "-C",
+      root,
+      "branch",
+      "--show-current",
+    ]);
+    const branch = branchOutput.trim();
+    await execa("git", ["-C", root, "push", "-u", "origin", branch]);
+    await execa("git", ["clone", "--quiet", remote, clone]);
+    await fs.writeFile(path.join(clone, "upstream.txt"), "pulled\n", "utf8");
+    await execa("git", ["-C", clone, "add", "upstream.txt"]);
+    await execa("git", [
+      "-C",
+      clone,
+      "-c",
+      "user.name=Canopy Studio",
+      "-c",
+      "user.email=canopy-studio@example.invalid",
+      "commit",
+      "-m",
+      "upstream change",
+      "--quiet",
+    ]);
+    await execa("git", ["-C", clone, "push", "--quiet"]);
+
+    const result = await pullWorktree(root);
+
+    expect(result).toMatchObject({
+      branch,
+      upstream: `origin/${branch}`,
+      alreadyUpToDate: false,
+    });
+    const pulledContent = await fs.readFile(
+      path.join(root, "upstream.txt"),
+      "utf8",
+    );
+    expect(pulledContent.replace(/\r\n/g, "\n")).toBe("pulled\n");
+  });
+
+  it("blocks pulling when the worktree has uncommitted changes", async () => {
+    const root = await createRepository();
+    await fs.writeFile(path.join(root, "dirty.txt"), "dirty\n", "utf8");
+
+    await expect(pullWorktree(root)).rejects.toThrow("请先提交或清理");
   });
 
   it("removes a merged worktree and deletes its local branch", async () => {

@@ -15,6 +15,7 @@ import {
   getGitDiff,
   listWorktrees,
   mergeWorktree,
+  pullWorktree,
   removeWorktree,
   switchWorktreeBranch,
 } from "@canopy-studio/git-service";
@@ -96,6 +97,38 @@ export function registerWorktreeRoutes(
         scope: scope satisfies GitDiffScope,
       }),
     };
+  });
+
+  app.post("/api/repositories/:id/worktrees/pull", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { worktreePath?: unknown };
+    if (typeof body.worktreePath !== "string" || !body.worktreePath.trim()) {
+      return reply.code(400).send({ message: "worktreePath is required." });
+    }
+    const resolved = await resolveWorktree(store, id, body.worktreePath);
+    if (!resolved.repository || !resolved.worktree) {
+      return reply.code(404).send({ message: "Worktree not found." });
+    }
+    const repository = resolved.repository;
+    const worktree = resolved.worktree;
+    try {
+      return await withRepositoryOperation(
+        repository.rootPath,
+        async () => {
+          if (codex.activeTurnCountForWorktree(worktree.path) > 0) {
+            throw new Error(
+              "该工作区仍有运行中的任务，请停止或等待任务结束后再拉取。",
+            );
+          }
+          return pullWorktree(worktree.path);
+        },
+      );
+    } catch (error) {
+      return reply.code(409).send({
+        message:
+          error instanceof Error ? error.message : "Unable to pull worktree.",
+      });
+    }
   });
 
   app.post("/api/repositories/:id/worktrees/merge", async (request, reply) => {

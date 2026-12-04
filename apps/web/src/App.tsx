@@ -25,6 +25,7 @@ import {
   Columns2,
   Columns3,
   Copy,
+  Download,
   FileDiff,
   Folder,
   FolderGit2,
@@ -43,6 +44,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   RefreshCw,
   Settings2,
@@ -50,6 +52,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  Undo2,
   Wrench,
   X,
 } from "lucide-react";
@@ -425,6 +428,8 @@ export default function App() {
     useState<RepositorySummary | null>(null);
   const [deleteWorktreeTarget, setDeleteWorktreeTarget] =
     useState<DeleteWorktreeTarget | null>(null);
+  const [renameRepositoryTarget, setRenameRepositoryTarget] =
+    useState<RepositorySummary | null>(null);
   const [switchBranchTarget, setSwitchBranchTarget] =
     useState<SwitchWorktreeBranchTarget | null>(null);
 
@@ -967,6 +972,25 @@ export default function App() {
     void queryClient.invalidateQueries({ queryKey: ["repositories"] });
   };
 
+  const handleRepositoryRenamed = (renamed: RepositorySummary) => {
+    setRenameRepositoryTarget(null);
+    setPanes((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const paneKey of PANE_KEYS) {
+        const session = next[paneKey];
+        if (!session || session.repositoryId !== renamed.id) continue;
+        next[paneKey] = {
+          ...session,
+          repositoryName: renamed.name,
+        };
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+  };
+
   useEffect(() => {
     if (route.type === "settings") return;
     if (route.type === "home") {
@@ -1207,6 +1231,16 @@ export default function App() {
                   <span title={repository.rootPath}>{repository.name}</span>
                 </button>
                 <button
+                  className="icon-button repository-rename-action"
+                  onClick={() => setRenameRepositoryTarget(repository)}
+                  title={t("renameRepository")}
+                  aria-label={t("renameRepositoryIn", {
+                    repository: repository.name,
+                  })}
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
                   className="icon-button"
                   onClick={() => setWorktreeRepository(repository)}
                   title={t("createFeatureTitle")}
@@ -1278,7 +1312,7 @@ export default function App() {
                         ) : (
                           <button
                             type="button"
-                            className="worktree-row-action"
+                            className="worktree-row-action worktree-row-action-danger"
                             onClick={() => {
                               setDeleteWorktreeTarget({
                                 repository,
@@ -1588,6 +1622,14 @@ export default function App() {
           onSwitched={(result) =>
             handleWorktreeBranchSwitched(switchBranchTarget, result)
           }
+        />
+      )}
+
+      {renameRepositoryTarget && (
+        <RenameRepositoryDialog
+          repository={renameRepositoryTarget}
+          onClose={() => setRenameRepositoryTarget(null)}
+          onRenamed={handleRepositoryRenamed}
         />
       )}
     </div>
@@ -2516,6 +2558,10 @@ function ChatPanel({
     useState<ConversationSummary | null>(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [gitPullNotice, setGitPullNotice] = useState<{
+    level: "success" | "error";
+    message: string;
+  } | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [commitOpen, setCommitOpen] = useState(false);
   const [gitSelection, setGitSelection] =
@@ -2558,6 +2604,28 @@ function ChatPanel({
     queryFn: () =>
       api.gitChanges(session.repositoryId, session.worktree.path),
     refetchInterval: 3_000,
+  });
+  const pullMutation = useMutation({
+    mutationFn: () =>
+      api.pullWorktree(session.repositoryId, session.worktree.path),
+    onMutate: () => {
+      setGitPullNotice(null);
+    },
+    onSuccess: async (result) => {
+      setGitPullNotice({
+        level: "success",
+        message: result.alreadyUpToDate
+          ? t("pullAlreadyUpToDate")
+          : t("pullSuccess"),
+      });
+      await gitChanges.refetch();
+    },
+    onError: (error) => {
+      setGitPullNotice({
+        level: "error",
+        message: `${t("pullFailed")}: ${error.message}`,
+      });
+    },
   });
   const conversationHistory = useQuery({
     queryKey: [
@@ -3058,6 +3126,18 @@ function ChatPanel({
   }, [view.timeline]);
   const activeTurnId = view.activeTurnId;
   const running = Boolean(activeTurnId);
+  const pullUnavailableReason =
+    running || sending
+      ? t("gitActionUnavailableWhileRunning")
+      : pullMutation.isPending
+        ? t("pulling")
+        : session.worktree.detached
+          ? t("pullUnavailableDetached")
+          : !gitChanges.data?.upstream
+            ? t("pullUnavailableNoUpstream")
+            : changedFileCount > 0
+              ? t("pullUnavailableDirty")
+              : null;
 
   const sendText = async (
     text: string,
@@ -3471,6 +3551,22 @@ function ChatPanel({
               <button
                 type="button"
                 className="workspace-action-button"
+                disabled={Boolean(pullUnavailableReason)}
+                onClick={() => pullMutation.mutate()}
+                title={pullUnavailableReason ?? t("pullChanges")}
+              >
+                {pullMutation.isPending ? (
+                  <LoaderCircle size={14} className="spin" />
+                ) : (
+                  <Download size={14} />
+                )}
+                <span>
+                  {pullMutation.isPending ? t("pulling") : t("pullChanges")}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="workspace-action-button"
                 disabled={running || sending || changedFileCount === 0}
                 onClick={() => setCommitOpen(true)}
                 title={
@@ -3503,14 +3599,17 @@ function ChatPanel({
               mode === "git" ? "workspace-mode-button-compact" : ""
             }`}
             onClick={() =>
-              onModeChange(mode === "git" ? "conversation" : "git")
+              {
+                if (mode === "git") setGitPullNotice(null);
+                onModeChange(mode === "git" ? "conversation" : "git");
+              }
             }
-            aria-label={mode === "git" ? t("switchToConversation") : t("gitMode")}
-            title={mode === "git" ? t("switchToConversation") : t("gitMode")}
+            aria-label={mode === "git" ? t("backToConversation") : t("gitMode")}
+            title={mode === "git" ? t("backToConversation") : t("gitMode")}
           >
             <span className="workspace-mode-icon">
               {mode === "git" ? (
-                <MessageSquare size={14} strokeWidth={1.8} />
+                <Undo2 size={15} strokeWidth={1.8} />
               ) : (
                 <GitBranch size={14} strokeWidth={1.8} />
               )}
@@ -3667,7 +3766,7 @@ function ChatPanel({
               )}
             </div>
           )}
-          {isDesktop && isFocused && (
+          {mode === "conversation" && isDesktop && isFocused && (
             <div className="workspace-layout-control" ref={layoutControlRef}>
               <button
                 type="button"
@@ -3728,15 +3827,37 @@ function ChatPanel({
       </div>
 
       {mode === "git" ? (
-        <GitWorkspaceView
-          repositoryId={session.repositoryId}
-          worktree={session.worktree}
-          changes={gitChanges.data}
-          changesLoading={gitChanges.isLoading}
-          changesError={gitChanges.error}
-          selection={gitSelection}
-          onSelectionChange={setGitSelection}
-        />
+        <div className="git-mode-content">
+          {gitPullNotice && (
+            <div
+              className={`git-action-notice git-action-notice-${gitPullNotice.level}`}
+            >
+              {gitPullNotice.level === "success" ? (
+                <Check size={14} />
+              ) : (
+                <AlertCircle size={14} />
+              )}
+              <span>{gitPullNotice.message}</span>
+              <button
+                type="button"
+                onClick={() => setGitPullNotice(null)}
+                aria-label={t("close")}
+                title={t("close")}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          <GitWorkspaceView
+            repositoryId={session.repositoryId}
+            worktree={session.worktree}
+            changes={gitChanges.data}
+            changesLoading={gitChanges.isLoading}
+            changesError={gitChanges.error}
+            selection={gitSelection}
+            onSelectionChange={setGitSelection}
+          />
+        </div>
       ) : (
         <div className="conversation-area">
           <div className="conversation-transcript">
@@ -3982,7 +4103,7 @@ function ChatPanel({
         </div>
       )}
 
-      <div className="composer-area">
+      {mode === "conversation" && <div className="composer-area">
         <div className="composer-column">
           {(voiceStatus !== "idle" || voiceError) && (
             <div className={`voice-status voice-status-${voiceStatus}`}>
@@ -4112,7 +4233,7 @@ function ChatPanel({
             )}
           </div>
         </div>
-      </div>
+      </div>}
 
       {mergeOpen && (
         <MergeWorktreeDialog
@@ -5535,6 +5656,74 @@ function ArchiveConversationDialog({
           {t("archiveConversation")}
         </button>
       </div>
+    </Modal>
+  );
+}
+
+function RenameRepositoryDialog({
+  repository,
+  onClose,
+  onRenamed,
+}: {
+  repository: RepositorySummary;
+  onClose: () => void;
+  onRenamed: (repository: RepositorySummary) => void;
+}) {
+  const { t } = useI18n();
+  const [name, setName] = useState(repository.name);
+  const mutation = useMutation({
+    mutationFn: () => api.renameRepository(repository.id, name.trim()),
+    onSuccess: onRenamed,
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!mutation.isPending && name.trim()) mutation.mutate();
+  };
+
+  return (
+    <Modal title={t("renameRepositoryTitle")} onClose={onClose}>
+      <form onSubmit={submit}>
+        <p className="modal-copy">{t("renameRepositoryDescription")}</p>
+        <div className="merge-row">
+          <span>{t("repositoryRootPath")}</span>
+          <code className="rename-repository-path">
+            {repository.rootPath}
+          </code>
+        </div>
+        <label className="field-label" htmlFor="repository-display-name">
+          {t("repositoryName")}
+        </label>
+        <input
+          id="repository-display-name"
+          className="text-field"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={t("repositoryNamePlaceholder")}
+          maxLength={120}
+          autoFocus
+        />
+        {mutation.error && (
+          <div className="inline-error">
+            <AlertCircle size={15} />
+            {mutation.error.message || t("renameRepositoryError")}
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="secondary-button" onClick={onClose}>
+            {t("cancel")}
+          </button>
+          <button
+            type="submit"
+            className="primary-button compact"
+            disabled={mutation.isPending || !name.trim()}
+          >
+            {mutation.isPending && (
+              <LoaderCircle size={13} className="spin" />
+            )}
+            {t("saveName")}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -115,6 +115,15 @@ export class CanopyStudioStore {
     return row ? this.mapRepository(row) : null;
   }
 
+  renameRepository(id: string, name: string): StoredRepository | null {
+    const existing = this.getRepository(id);
+    if (!existing) return null;
+    this.database
+      .prepare("UPDATE repositories SET name = ? WHERE id = ?")
+      .run(name, id);
+    return { ...existing, name };
+  }
+
   deleteRepository(id: string): void {
     this.database.prepare("DELETE FROM repositories WHERE id = ?").run(id);
   }
