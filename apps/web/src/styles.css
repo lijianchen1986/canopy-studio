@@ -16,6 +16,9 @@
   --text: #e8ece9;
   --muted: #89938e;
   --muted-strong: #b1bbb5;
+  --process-text: #7f8b84;
+  --process-text-hover: #a3ada7;
+  --process-text-open: #929d97;
   --accent: #8dd8ae;
   --accent-bright: #b5f2cd;
   --accent-dim: rgba(141, 216, 174, 0.12);
@@ -34,6 +37,9 @@
   --text: #17231d;
   --muted: #68766e;
   --muted-strong: #415048;
+  --process-text: #7d8982;
+  --process-text-hover: #4f5d55;
+  --process-text-open: #6d7972;
   --accent: #2d8a5d;
   --accent-bright: #226f4b;
   --accent-dim: rgba(45, 138, 93, 0.1);
@@ -2352,6 +2358,14 @@ button {
   margin-bottom: 26px;
 }
 
+.message-agent-process {
+  margin-bottom: 8px;
+}
+
+.message-agent-final {
+  margin-top: 8px;
+}
+
 .message-avatar {
   display: grid;
   width: 30px;
@@ -2714,7 +2728,7 @@ button {
 }
 
 .timeline-card {
-  margin: 0 0 7px 46px;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -2728,14 +2742,14 @@ button {
   align-items: center;
   gap: 6px;
   padding: 4px 2px;
-  color: #8e9a93;
+  color: var(--process-text);
   cursor: pointer;
   list-style: none;
   transition: color 120ms ease;
 }
 
 .timeline-card > summary:hover {
-  color: #c1cbc5;
+  color: var(--process-text-hover);
 }
 
 .timeline-card > summary::-webkit-details-marker {
@@ -2743,7 +2757,7 @@ button {
 }
 
 .timeline-card[open] > summary {
-  color: #b8c3bc;
+  color: var(--process-text-open);
 }
 
 .timeline-card .tool-title {
@@ -2969,14 +2983,14 @@ button {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted);
+  color: var(--process-text);
   cursor: pointer;
   font-size: 10px;
 }
 
 .execution-process-toggle:hover:not(:disabled) {
   background: var(--accent-dim);
-  color: var(--muted-strong);
+  color: var(--process-text-hover);
 }
 
 .execution-process-toggle:disabled {
@@ -3009,7 +3023,7 @@ button {
 
 .execution-process .message {
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 
 .execution-process .message-avatar {
@@ -3029,11 +3043,42 @@ button {
 }
 
 .reasoning-card {
-  color: #9ba7b9;
+  color: inherit;
 }
 
 .message-body .reasoning-card-inline {
   margin-left: 0;
+}
+
+.reasoning-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reasoning-card > summary > svg {
+  flex: none;
+}
+
+.reasoning-card[open] > summary {
+  align-items: flex-start;
+}
+
+.reasoning-card[open] > summary > svg {
+  margin-top: 2px;
+}
+
+.reasoning-card[open] .reasoning-preview {
+  max-height: 240px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  text-overflow: clip;
+  white-space: pre-wrap;
 }
 
 .file-diff + .file-diff {
@@ -3056,14 +3101,14 @@ button {
 }
 
 .activity-card > summary {
-  color: #79857e;
+  color: var(--process-text);
 }
 
 .timeline-notice {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 0 8px 46px;
+  margin: 0 0 8px;
   padding: 9px 11px;
   border-radius: 7px;
   font-size: 10.5px;
@@ -3187,17 +3232,17 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #77837c;
+  color: var(--process-text);
   font-size: 11px;
 }
 
 .thinking-row {
-  margin-left: 46px;
+  margin: 0 0 8px;
 }
 
 .tool-activity {
   width: fit-content;
-  margin: 0 0 20px 46px;
+  margin: 0 0 8px;
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3206,7 +3251,7 @@ button {
 }
 
 .approval-card {
-  margin: 10px 0 28px 46px;
+  margin: 8px 0 16px;
   padding: 14px;
   border: 1px solid rgba(219, 184, 117, 0.2);
   border-radius: 9px;
@@ -4467,6 +4512,14 @@ button {
   font-family: "Cascadia Code", Consolas, monospace;
 }
 
+.archive-conversation-title {
+  max-width: 70%;
+  overflow: hidden;
+  color: var(--muted-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .merge-source-path {
   overflow: hidden;
   color: var(--muted-strong);
@@ -4649,23 +4702,21 @@ button {
 }
 
 :root[data-theme="light"] .timeline-card > summary {
-  color: #35453b;
+  color: var(--process-text);
 }
 
-:root[data-theme="light"] .timeline-card > summary:hover,
+:root[data-theme="light"] .timeline-card > summary:hover {
+  color: var(--process-text-hover);
+}
+
 :root[data-theme="light"] .timeline-card[open] > summary {
-  color: #1f3026;
+  color: var(--process-text-open);
 }
 
 :root[data-theme="light"] .timeline-subtitle,
 :root[data-theme="light"] .command-meta,
 :root[data-theme="light"] .file-diff-title span:last-child {
   color: #6a7870;
-}
-
-:root[data-theme="light"] .reasoning-card {
-  border-color: rgba(69, 88, 160, 0.14);
-  background: rgba(91, 113, 195, 0.055);
 }
 
 :root[data-theme="light"] .composer textarea {
@@ -4986,7 +5037,7 @@ button {
   .approval-card,
   .timeline-card,
   .timeline-notice {
-    margin-left: 34px;
+    margin-left: 0;
   }
 
   .welcome h1 {

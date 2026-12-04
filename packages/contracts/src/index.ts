@@ -314,6 +314,7 @@ export type TimelineItem =
   | (TimelineItemBase & {
       type: "agentMessage";
       text: string;
+      phase?: "commentary" | "partial_answer" | "final_answer" | null;
     })
   | (TimelineItemBase & {
       type: "reasoning";

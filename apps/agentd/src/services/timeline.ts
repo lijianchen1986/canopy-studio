@@ -100,6 +100,7 @@ export function toTimelineItem(
         ...base,
         type: "agentMessage",
         text: normalized.text,
+        phase: item.phase,
         ...(normalized.assets.length ? { assets: normalized.assets } : {}),
       };
     }

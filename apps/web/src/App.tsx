@@ -137,6 +137,7 @@ interface SwitchWorktreeBranchTarget {
 
 type WorkspacePanes = Record<PaneKey, WorkspaceSession | null>;
 type LayoutRatios = Record<"two" | "three", number[]>;
+type AgentTimelineItem = Extract<TimelineItem, { type: "agentMessage" }>;
 
 interface WorkspaceSwitchError {
   workspace: WorkspaceContext;
@@ -2511,9 +2512,8 @@ function ChatPanel({
   const [selectingConversationId, setSelectingConversationId] = useState<
     string | null
   >(null);
-  const [archivingConversationId, setArchivingConversationId] = useState<
-    string | null
-  >(null);
+  const [archiveTarget, setArchiveTarget] =
+    useState<ConversationSummary | null>(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -3018,24 +3018,43 @@ function ChatPanel({
       ),
     [view.timeline],
   );
-  const reasoningByTurn = useMemo(() => {
-    const grouped = new Map<string, TimelineItem[]>();
+  const statusAgentMessageByTurn = useMemo(() => {
+    const grouped = new Map<string, string>();
     for (const item of view.timeline) {
-      if (item.type !== "reasoning") continue;
+      if (item.type === "agentMessage") {
+        grouped.set(item.turnId, item.id);
+      }
+    }
+    return grouped;
+  }, [view.timeline]);
+  const finalAgentMessageByTurn = useMemo(() => {
+    const grouped = new Map<string, AgentTimelineItem[]>();
+    for (const item of view.timeline) {
+      if (item.type !== "agentMessage") continue;
       const items = grouped.get(item.turnId) ?? [];
       items.push(item);
       grouped.set(item.turnId, items);
     }
-    return grouped;
+    const finals = new Map<string, string>();
+    for (const [turnId, items] of grouped) {
+      const finalItem =
+        items.findLast((item) => item.phase === "final_answer") ??
+        items.findLast((item) => item.phase == null);
+      if (finalItem) finals.set(turnId, finalItem.id);
+    }
+    return finals;
   }, [view.timeline]);
-  const lastAgentMessageByTurn = useMemo(() => {
-    const lastMessages = new Map<string, string>();
+  const streamingAgentMessageByTurn = useMemo(() => {
+    const streaming = new Map<string, string>();
     for (const item of view.timeline) {
-      if (item.type === "agentMessage") {
-        lastMessages.set(item.turnId, item.id);
+      if (
+        item.type === "agentMessage" &&
+        item.status === "inProgress"
+      ) {
+        streaming.set(item.turnId, item.id);
       }
     }
-    return lastMessages;
+    return streaming;
   }, [view.timeline]);
   const activeTurnId = view.activeTurnId;
   const running = Boolean(activeTurnId);
@@ -3389,34 +3408,15 @@ function ChatPanel({
     }
   };
 
-  const archiveHistoryConversation = async (
+  const archiveHistoryConversation = (
     historyConversation: ConversationSummary,
   ) => {
     if (historyConversation.status === "running") {
       setSubmitError(t("archiveConversationRunning"));
       return;
     }
-    if (!window.confirm(t("archiveConversationConfirm"))) return;
-    setArchivingConversationId(historyConversation.id);
-    setSubmitError(null);
-    try {
-      const state = await api.archiveConversation(
-        historyConversation.id,
-        session.repositoryId,
-        session.worktree.path,
-      );
-      setConversationMenuOpen(false);
-      await conversationHistory.refetch();
-      onConversationArchived(state);
-    } catch (error) {
-      setSubmitError(
-        error instanceof Error
-          ? error.message
-          : t("archiveConversationError"),
-      );
-    } finally {
-      setArchivingConversationId(null);
-    }
+    setConversationMenuOpen(false);
+    setArchiveTarget(historyConversation);
   };
 
   const layoutOptions: Array<{
@@ -3634,11 +3634,10 @@ function ChatPanel({
                                 className="workspace-conversation-menu-archive"
                                 disabled={
                                   historyConversation.status === "running" ||
-                                  archivingConversationId !== null ||
                                   selectingConversationId !== null
                                 }
                                 onClick={() =>
-                                  void archiveHistoryConversation(
+                                  archiveHistoryConversation(
                                     historyConversation,
                                   )
                                 }
@@ -3653,12 +3652,7 @@ function ChatPanel({
                                     t("newConversation"),
                                 })}
                               >
-                                {archivingConversationId ===
-                                historyConversation.id ? (
-                                  <LoaderCircle size={13} className="spin" />
-                                ) : (
-                                  <Archive size={13} />
-                                )}
+                                <Archive size={13} />
                               </button>
                             </div>
                           );
@@ -3791,17 +3785,6 @@ function ChatPanel({
           )}
 
           {view.timeline.map((item) => {
-            if (
-              item.type === "reasoning" &&
-              turnsWithAgentMessages.has(item.turnId)
-            ) {
-              return null;
-            }
-            const reasoningItems =
-              item.type === "agentMessage" &&
-              lastAgentMessageByTurn.get(item.turnId) === item.id
-                ? reasoningByTurn.get(item.turnId)
-                : undefined;
             const showStandaloneTurnStatus =
               item.type === "userMessage" &&
               !turnsWithAgentMessages.has(item.turnId) &&
@@ -3819,10 +3802,21 @@ function ChatPanel({
                     conversation?.id ?? session.conversationId ?? null
                   }
                   repositoryId={session.repositoryId}
-                  reasoningItems={reasoningItems}
                   showTurnStatus={
                     item.type !== "agentMessage" ||
-                    lastAgentMessageByTurn.get(item.turnId) === item.id
+                    statusAgentMessageByTurn.get(item.turnId) === item.id
+                  }
+                  showMessageFooter={
+                    item.type !== "agentMessage" ||
+                    finalAgentMessageByTurn.get(item.turnId) === item.id
+                  }
+                  isFinalAgentMessage={
+                    item.type === "agentMessage" &&
+                    finalAgentMessageByTurn.get(item.turnId) === item.id
+                  }
+                  showStreamCaret={
+                    item.type === "agentMessage" &&
+                    streamingAgentMessageByTurn.get(item.turnId) === item.id
                   }
                 />
                 {(showStandaloneExecutionProcess ||
@@ -4137,6 +4131,19 @@ function ChatPanel({
           busy={running || sending}
           onClose={() => setCommitOpen(false)}
           onConfirm={requestCommit}
+        />
+      )}
+      {archiveTarget && (
+        <ArchiveConversationDialog
+          conversation={archiveTarget}
+          repositoryId={session.repositoryId}
+          worktreePath={session.worktree.path}
+          onClose={() => setArchiveTarget(null)}
+          onArchived={(state) => {
+            setArchiveTarget(null);
+            void conversationHistory.refetch();
+            onConversationArchived(state);
+          }}
         />
       )}
     </div>
@@ -4571,30 +4578,28 @@ function ReasoningSummaryView({ items }: { items: TimelineItem[] }) {
   const { t } = useI18n();
   return (
     <>
-      {items.map((item) =>
-        item.type === "reasoning" ? (
+      {items.map((item) => {
+        if (item.type !== "reasoning") return null;
+        const textParts = [item.summary.trim(), item.content.trim()].filter(
+          (text) => text.length > 0,
+        );
+        const detailText = [...new Set(textParts)].join("\n\n");
+        const displayText = detailText || t("thinking");
+        return (
           <details
             className="timeline-card reasoning-card reasoning-card-inline"
             key={item.id}
           >
             <summary>
               <Brain size={15} />
-              <span>{t("reasoning")}</span>
-              <span className="timeline-status">
-                {statusLabel(item.status, t)}
+              <span className="reasoning-preview" title={displayText}>
+                {displayText}
               </span>
               <ChevronDown size={14} className="summary-chevron" />
             </summary>
-            {item.summary && <pre>{item.summary}</pre>}
-            {item.content && (
-              <>
-                <div className="timeline-subtitle">{t("reasoningDetails")}</div>
-                <pre>{item.content}</pre>
-              </>
-            )}
           </details>
-        ) : null,
-      )}
+        );
+      })}
     </>
   );
 }
@@ -4759,15 +4764,19 @@ function TimelineItemView({
   item,
   conversationId,
   repositoryId,
-  reasoningItems,
   showTurnStatus = true,
+  showMessageFooter = true,
+  isFinalAgentMessage = false,
+  showStreamCaret = false,
   showProcessToggle = true,
 }: {
   item: TimelineItem;
   conversationId: string | null;
   repositoryId: string;
-  reasoningItems?: TimelineItem[];
   showTurnStatus?: boolean;
+  showMessageFooter?: boolean;
+  isFinalAgentMessage?: boolean;
+  showStreamCaret?: boolean;
   showProcessToggle?: boolean;
 }) {
   const { t } = useI18n();
@@ -4827,16 +4836,19 @@ function TimelineItemView({
 
   if (item.type === "agentMessage") {
     const canShowExecutionProcess =
-      showProcessToggle && item.summaryOnly === true;
+      showProcessToggle &&
+      isFinalAgentMessage &&
+      item.summaryOnly === true;
     return (
       <article
-        className="message message-assistant"
+        className={`message message-assistant ${
+          isFinalAgentMessage
+            ? "message-agent-final"
+            : "message-agent-process"
+        }`}
         aria-label={t("canopyStudio")}
       >
         <div className="message-body">
-          {reasoningItems?.length ? (
-            <ReasoningSummaryView items={reasoningItems} />
-          ) : null}
           {canShowExecutionProcess && (
             <ExecutionProcessView
               conversationId={conversationId}
@@ -4851,14 +4863,16 @@ function TimelineItemView({
             </ReactMarkdown>
           </div>
           <TimelineAssets assets={item.assets} />
-          {item.status === "inProgress" && (
+          {showStreamCaret && item.status === "inProgress" && (
             <span className="stream-caret" aria-label={t("running")} />
           )}
           {showTurnStatus && <TurnStatusNotice item={item} />}
-          <MessageFooter
-            text={item.text}
-            timestamp={item.completedAt ?? item.startedAt}
-          />
+          {showMessageFooter && (
+            <MessageFooter
+              text={item.text}
+              timestamp={item.completedAt ?? item.startedAt}
+            />
+          )}
         </div>
       </article>
     );
@@ -4867,7 +4881,7 @@ function TimelineItemView({
   if (item.type === "reasoning") {
     return (
       <article
-        className="message message-assistant"
+        className="message message-assistant message-agent-process"
         aria-label={t("canopyStudio")}
       >
         <div className="message-body">
@@ -5458,6 +5472,70 @@ function DiffView({ diff }: { diff: string }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function ArchiveConversationDialog({
+  conversation,
+  repositoryId,
+  worktreePath,
+  onClose,
+  onArchived,
+}: {
+  conversation: ConversationSummary;
+  repositoryId: string;
+  worktreePath: string;
+  onClose: () => void;
+  onArchived: (state: WorktreeConversationState) => void;
+}) {
+  const { t } = useI18n();
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.archiveConversation(
+        conversation.id,
+        repositoryId,
+        worktreePath,
+      ),
+    onSuccess: onArchived,
+  });
+
+  return (
+    <Modal title={t("archiveConversation")} onClose={onClose}>
+      <p className="modal-copy">{t("archiveConversationConfirm")}</p>
+      <div className="merge-row">
+        <span>{t("conversationHistory")}</span>
+        <strong
+          className="archive-conversation-title"
+          title={conversation.title}
+        >
+          {conversation.title || t("newConversation")}
+        </strong>
+      </div>
+      {mutation.error && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {mutation.error.message || t("archiveConversationError")}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={mutation.isPending}
+          onClick={() => mutation.mutate()}
+        >
+          {mutation.isPending ? (
+            <LoaderCircle size={13} className="spin" />
+          ) : (
+            <Archive size={13} />
+          )}
+          {t("archiveConversation")}
+        </button>
+      </div>
+    </Modal>
   );
 }
 

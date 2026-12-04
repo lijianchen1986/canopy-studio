@@ -78,6 +78,7 @@ describe("timeline detail loading", () => {
     ).toMatchObject({
       type: "agentMessage",
       summaryOnly: true,
+      phase: null,
     });
     expect(toTimelineItem(item, "turn-1")).not.toHaveProperty("summaryOnly");
   });
