@@ -18,10 +18,12 @@ import {
   ArrowRight,
   ArrowUp,
   Brain,
+  Check,
   ChevronDown,
   Circle,
   Columns2,
   Columns3,
+  Copy,
   FileDiff,
   Folder,
   FolderGit2,
@@ -3691,20 +3693,52 @@ function ChatPanel({
               lastAgentMessageByTurn.get(item.turnId) === item.id
                 ? reasoningByTurn.get(item.turnId)
                 : undefined;
+            const showStandaloneTurnStatus =
+              item.type === "userMessage" &&
+              !turnsWithAgentMessages.has(item.turnId) &&
+              (item.turnStatus === "failed" ||
+                item.turnStatus === "interrupted");
+            const showStandaloneExecutionProcess =
+              item.type === "userMessage" &&
+              !turnsWithAgentMessages.has(item.turnId) &&
+              item.summaryOnly === true;
             return (
-              <TimelineItemView
-                item={item}
-                key={item.id}
-                conversationId={
-                  conversation?.id ?? session.conversationId ?? null
-                }
-                repositoryId={session.repositoryId}
-                reasoningItems={reasoningItems}
-                showOrphanProcessToggle={
-                  item.type === "userMessage" &&
-                  !turnsWithAgentMessages.has(item.turnId)
-                }
-              />
+              <Fragment key={item.id}>
+                <TimelineItemView
+                  item={item}
+                  conversationId={
+                    conversation?.id ?? session.conversationId ?? null
+                  }
+                  repositoryId={session.repositoryId}
+                  reasoningItems={reasoningItems}
+                  showTurnStatus={
+                    item.type !== "agentMessage" ||
+                    lastAgentMessageByTurn.get(item.turnId) === item.id
+                  }
+                />
+                {(showStandaloneExecutionProcess ||
+                  showStandaloneTurnStatus) && (
+                  <article className="message message-assistant message-turn-status">
+                    <div className="message-body">
+                      {showStandaloneExecutionProcess && (
+                        <ExecutionProcessView
+                          conversationId={
+                            conversation?.id ??
+                            session.conversationId ??
+                            null
+                          }
+                          turnId={item.turnId}
+                          excludeItemId={item.id}
+                          repositoryId={session.repositoryId}
+                        />
+                      )}
+                      {showStandaloneTurnStatus && (
+                        <TurnStatusNotice item={item} />
+                      )}
+                    </div>
+                  </article>
+                )}
+              </Fragment>
             );
           })}
 
@@ -4182,7 +4216,16 @@ function buildConversationView(
             additionalDetails: event.payload.additionalDetails,
           }
         : undefined;
-      let renderedTurnStatus = false;
+      const turnItems = [...items.entries()].filter(
+        ([, item]) => item.turnId === event.payload.turnId,
+      );
+      const statusTarget =
+        [...turnItems]
+          .reverse()
+          .find(([, item]) => item.type === "agentMessage") ??
+        [...turnItems]
+          .reverse()
+          .find(([, item]) => item.type === "userMessage");
       for (const [id, item] of items) {
         if (item.turnId !== event.payload.turnId) continue;
         const updated =
@@ -4193,19 +4236,20 @@ function buildConversationView(
                 completedAt: event.timestamp,
               }
             : item;
-        if (item.type === "userMessage") {
-          renderedTurnStatus = true;
-          items.set(id, {
-            ...updated,
-            turnStatus,
-            ...(turnError ? { turnError } : {}),
-          });
-        } else if (updated !== item) {
+        if (updated !== item) {
           items.set(id, updated);
         }
       }
+      if (statusTarget) {
+        const [id] = statusTarget;
+        items.set(id, {
+          ...items.get(id)!,
+          turnStatus,
+          ...(turnError ? { turnError } : {}),
+        });
+      }
       if (
-        !renderedTurnStatus &&
+        !statusTarget &&
         (turnStatus === "failed" || turnStatus === "interrupted")
       ) {
         notices.set(`turn-error:${event.payload.turnId}`, {
@@ -4338,6 +4382,78 @@ function TurnStatusNotice({ item }: { item: TimelineItem }) {
           </details>
         )}
       </div>
+    </div>
+  );
+}
+
+function MessageFooter({
+  text,
+  timestamp,
+}: {
+  text?: string;
+  timestamp?: string;
+}) {
+  const { t, language, formatDateTime } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<number | undefined>(undefined);
+  const date = timestamp ? new Date(timestamp) : null;
+  const validDate = date && !Number.isNaN(date.getTime()) ? date : null;
+  const shortTimestamp = validDate
+    ? new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(validDate)
+    : null;
+
+  useEffect(() => {
+    setCopied(false);
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+  }, [text]);
+
+  useEffect(
+    () => () => {
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    },
+    [],
+  );
+
+  const copy = async () => {
+    if (!text || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(() => setCopied(false), 1_500);
+    } catch {
+      // Clipboard access may be unavailable in non-secure contexts.
+    }
+  };
+
+  if (!shortTimestamp && !text) return null;
+  return (
+    <div className="message-footer">
+      {validDate && shortTimestamp && (
+        <time
+          className="message-timestamp"
+          dateTime={validDate.toISOString()}
+          title={formatDateTime(validDate)}
+        >
+          {shortTimestamp}
+        </time>
+      )}
+      {text && (
+        <button
+          type="button"
+          className={`message-copy-button ${copied ? "message-copy-button-copied" : ""}`}
+          onClick={() => void copy()}
+          title={copied ? t("copiedMessage") : t("copyMessage")}
+          aria-label={copied ? t("copiedMessage") : t("copyMessage")}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
     </div>
   );
 }
@@ -4535,15 +4651,15 @@ function TimelineItemView({
   conversationId,
   repositoryId,
   reasoningItems,
+  showTurnStatus = true,
   showProcessToggle = true,
-  showOrphanProcessToggle = false,
 }: {
   item: TimelineItem;
   conversationId: string | null;
   repositoryId: string;
   reasoningItems?: TimelineItem[];
+  showTurnStatus?: boolean;
   showProcessToggle?: boolean;
-  showOrphanProcessToggle?: boolean;
 }) {
   const { t } = useI18n();
   const [detailItem, setDetailItem] = useState<TimelineItem | null>(null);
@@ -4586,25 +4702,15 @@ function TimelineItemView({
         className="message message-user"
         id={`question-${item.id}`}
         data-timeline-id={item.id}
+        aria-label={t("you")}
       >
-        <div className="message-avatar"><span>{t("you")}</span></div>
         <div className="message-body">
-          <div className="message-role">{t("you")}</div>
           {item.text && <div className="user-message">{item.text}</div>}
           <TimelineAssets assets={item.assets} compact />
-          {showProcessToggle &&
-          showOrphanProcessToggle &&
-          item.summaryOnly === true ? (
-            <ExecutionProcessView
-              conversationId={conversationId}
-              turnId={item.turnId}
-              excludeItemId={item.id}
-              repositoryId={repositoryId}
-              statusNotice={<TurnStatusNotice item={item} />}
-            />
-          ) : (
-            <TurnStatusNotice item={item} />
-          )}
+          <MessageFooter
+            text={item.text}
+            timestamp={item.completedAt ?? item.startedAt}
+          />
         </div>
       </article>
     );
@@ -4614,12 +4720,11 @@ function TimelineItemView({
     const canShowExecutionProcess =
       showProcessToggle && item.summaryOnly === true;
     return (
-      <article className="message message-assistant">
-        <div className="message-avatar">
-          <div className="mini-parallel-mark"><ParallelMark /></div>
-        </div>
+      <article
+        className="message message-assistant"
+        aria-label={t("canopyStudio")}
+      >
         <div className="message-body">
-          <div className="message-role">{t("canopyStudio")}</div>
           {reasoningItems?.length ? (
             <ReasoningSummaryView items={reasoningItems} />
           ) : null}
@@ -4640,6 +4745,11 @@ function TimelineItemView({
           {item.status === "inProgress" && (
             <span className="stream-caret" aria-label={t("running")} />
           )}
+          {showTurnStatus && <TurnStatusNotice item={item} />}
+          <MessageFooter
+            text={item.text}
+            timestamp={item.completedAt ?? item.startedAt}
+          />
         </div>
       </article>
     );
@@ -4647,12 +4757,11 @@ function TimelineItemView({
 
   if (item.type === "reasoning") {
     return (
-      <article className="message message-assistant">
-        <div className="message-avatar">
-          <div className="mini-parallel-mark"><ParallelMark /></div>
-        </div>
+      <article
+        className="message message-assistant"
+        aria-label={t("canopyStudio")}
+      >
         <div className="message-body">
-          <div className="message-role">{t("canopyStudio")}</div>
           <ReasoningSummaryView items={[item]} />
         </div>
       </article>
@@ -4691,7 +4800,10 @@ function TimelineItemView({
       >
         <summary>
           <Terminal size={15} />
-          <span className="tool-title">
+          <span
+            className="tool-title"
+            title={commandItem.command || t("command")}
+          >
             {commandItem.command || t("command")}
           </span>
           <span className={`timeline-status status-${commandItem.status}`}>

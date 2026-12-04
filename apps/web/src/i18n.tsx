@@ -88,6 +88,8 @@ const zh = {
     "归档后该对话会从最近对话列表中隐藏。是否继续？",
   archiveConversationRunning: "对话仍在运行，不能归档",
   archiveConversationError: "无法归档对话。",
+  copyMessage: "复制消息",
+  copiedMessage: "已复制",
   noConversationHistory: "暂无可选择的历史对话。",
   selectConversationError: "无法切换到该对话。",
   splitView: "分屏观察",
@@ -432,6 +434,8 @@ const en: Record<TranslationKey, string> = {
   archiveConversationRunning:
     "The conversation is still running and cannot be archived.",
   archiveConversationError: "Unable to archive the conversation.",
+  copyMessage: "Copy message",
+  copiedMessage: "Copied",
   noConversationHistory: "No conversation history.",
   selectConversationError: "Unable to switch to that conversation.",
   splitView: "Split view",
