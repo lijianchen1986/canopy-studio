@@ -26,6 +26,12 @@ interface WorktreePreferenceRow {
   updated_at: string;
 }
 
+interface ConversationReadStateRow {
+  conversation_id: string;
+  last_read_at: string;
+  updated_at: string;
+}
+
 export interface StoredRepository {
   id: string;
   name: string;
@@ -45,7 +51,13 @@ export interface WorktreePreference {
   updatedAt: string;
 }
 
-const schemaVersion = 2;
+export interface ConversationReadState {
+  conversationId: string;
+  lastReadAt: string;
+  updatedAt: string;
+}
+
+const schemaVersion = 3;
 
 export class CanopyStudioStore {
   private readonly database: DatabaseSyncType;
@@ -191,6 +203,41 @@ export class CanopyStudioStore {
       .run(worktreePath);
   }
 
+  getConversationReadState(
+    conversationId: string,
+  ): ConversationReadState | null {
+    const row = this.database
+      .prepare(
+        "SELECT * FROM conversation_read_state WHERE conversation_id = ?",
+      )
+      .get(conversationId) as ConversationReadStateRow | undefined;
+    return row
+      ? {
+          conversationId: row.conversation_id,
+          lastReadAt: row.last_read_at,
+          updatedAt: row.updated_at,
+        }
+      : null;
+  }
+
+  markConversationRead(
+    conversationId: string,
+    lastReadAt = new Date().toISOString(),
+  ): ConversationReadState {
+    const updatedAt = new Date().toISOString();
+    this.database
+      .prepare(
+        `INSERT INTO conversation_read_state
+          (conversation_id, last_read_at, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           last_read_at = excluded.last_read_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(conversationId, lastReadAt, updatedAt);
+    return { conversationId, lastReadAt, updatedAt };
+  }
+
   private migrate(): void {
     const current = Number(
       (
@@ -231,6 +278,12 @@ export class CanopyStudioStore {
         CREATE TABLE IF NOT EXISTS settings (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS conversation_read_state (
+          conversation_id TEXT PRIMARY KEY,
+          last_read_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
 

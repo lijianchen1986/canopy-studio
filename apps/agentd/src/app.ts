@@ -14,6 +14,7 @@ import { registerRepositoryRoutes } from "./routes/repositories";
 import { registerConversationRoutes } from "./routes/conversations";
 import { registerAssetRoutes } from "./routes/assets";
 import { registerWorktreeRoutes } from "./routes/worktrees";
+import { registerTaskRoutes } from "./routes/tasks";
 import { registerSystemRoutes } from "./routes/system";
 import { registerSpeechRoutes } from "./routes/speech";
 import { registerSettingsRoutes } from "./routes/settings";
@@ -81,6 +82,7 @@ export async function buildServer(input: {
     recordEvent,
     broadcastEvent: (event) => hub.broadcast(event),
   });
+  registerTaskRoutes(app, { store, codex });
   registerWorktreeRoutes(app, {
     store,
     codex,

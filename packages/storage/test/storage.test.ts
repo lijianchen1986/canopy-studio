@@ -116,4 +116,22 @@ describe("CanopyStudioStore", () => {
     );
     store.close();
   });
+
+  it("stores conversation read markers", async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), "canopy-studio-read-"),
+    );
+    directories.push(directory);
+    const store = new CanopyStudioStore(directory);
+
+    expect(store.getConversationReadState("thread-1")).toBeNull();
+    const readAt = "2026-12-04T06:00:00.000Z";
+    store.markConversationRead("thread-1", readAt);
+
+    expect(store.getConversationReadState("thread-1")).toMatchObject({
+      conversationId: "thread-1",
+      lastReadAt: readAt,
+    });
+    store.close();
+  });
 });

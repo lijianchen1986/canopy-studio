@@ -15,6 +15,7 @@ import type {
   SettingsUpdateResult,
   SpeechSession,
   SwitchWorktreeBranchResult,
+  TaskCenterSnapshot,
   TimelineItem,
   TurnProcessPage,
   UpdateSettingsInput,
@@ -26,7 +27,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
-      "Content-Type": "application/json",
+      ...(init?.body !== undefined
+        ? { "Content-Type": "application/json" }
+        : {}),
       ...init?.headers,
     },
   });
@@ -49,6 +52,12 @@ export const api = {
     }),
   repositories: () => request<RepositorySummary[]>("/api/repositories"),
   speechStatus: () => request<SpeechSession>("/api/speech/status"),
+  tasks: () => request<TaskCenterSnapshot>("/api/tasks"),
+  markConversationRead: (conversationId: string) =>
+    request<{ ok: true }>(
+      `/api/tasks/${encodeURIComponent(conversationId)}/read`,
+      { method: "POST" },
+    ),
   selectDirectory: (options?: {
     language?: "zh" | "en";
     defaultPath?: string;

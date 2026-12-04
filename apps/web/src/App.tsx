@@ -35,6 +35,7 @@ import {
   GitMerge,
   Globe2,
   Grid2X2,
+  Inbox,
   Languages,
   ListChecks,
   LoaderCircle,
@@ -64,6 +65,9 @@ import type {
   RepositorySummary,
   RepositoryWorktreesChangedEvent,
   SettingsSnapshot,
+  TaskCenterItem,
+  TaskCenterSnapshot,
+  TaskCenterStatus,
   TimelineItem,
   WorktreeConversationEvent,
   WorktreeConversationState,
@@ -432,11 +436,18 @@ export default function App() {
     useState<RepositorySummary | null>(null);
   const [switchBranchTarget, setSwitchBranchTarget] =
     useState<SwitchWorktreeBranchTarget | null>(null);
+  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
 
   const repositories = useQuery({
     queryKey: ["repositories"],
     queryFn: api.repositories,
     refetchInterval: 5_000,
+  });
+  const taskCenter = useQuery({
+    queryKey: ["tasks"],
+    queryFn: api.tasks,
+    staleTime: 2_000,
+    refetchInterval: taskCenterOpen ? 3_000 : 10_000,
   });
   const runtimeHealth = useQuery({
     queryKey: ["runtime-health"],
@@ -895,6 +906,70 @@ export default function App() {
     }
   };
 
+  const openTaskConversation = async (task: TaskCenterItem) => {
+    const repository = repositories.data?.find(
+      (candidate) => candidate.id === task.repositoryId,
+    );
+    const worktree = repository?.worktrees.find(
+      (candidate) => candidate.path === task.worktreePath,
+    );
+    if (!repository || !worktree) {
+      throw new Error(t("taskWorktreeNotFound"));
+    }
+    const workspace: WorkspaceContext = {
+      repositoryId: repository.id,
+      repositoryName: repository.name,
+      worktree,
+    };
+    await selectWorktree(workspace);
+    if (!task.conversationId) {
+      setTaskCenterOpen(false);
+      return;
+    }
+    const state = await api.selectWorktreeConversation(
+      repository.id,
+      worktree.path,
+      task.conversationId,
+    );
+    applyWorktreeConversationState(workspace, state);
+    await api.markConversationRead(task.conversationId);
+    await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    setTaskCenterOpen(false);
+  };
+
+  const sendTaskMessage = async (task: TaskCenterItem, text: string) => {
+    const message = text.trim();
+    if (!message) return;
+    if (task.status === "approval") {
+      throw new Error(t("taskQuickApprovalBlocked"));
+    }
+    const repository = repositories.data?.find(
+      (candidate) => candidate.id === task.repositoryId,
+    );
+    const worktree = repository?.worktrees.find(
+      (candidate) => candidate.path === task.worktreePath,
+    );
+    if (!repository || !worktree) {
+      throw new Error(t("taskWorktreeNotFound"));
+    }
+
+    if (!task.conversationId) {
+      const conversation = await api.createConversation(
+        repository.id,
+        worktree.path,
+      );
+      await api.startTurn(conversation.id, message);
+    } else if (task.status === "running") {
+      if (!task.activeTurnId) {
+        throw new Error(t("taskQuickStale"));
+      }
+      await api.steerTurn(task.conversationId, task.activeTurnId, message);
+    } else {
+      await api.startTurn(task.conversationId, message);
+    }
+    await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+  };
+
   const handleWorktreeDeleted = async (
     target: DeleteWorktreeTarget,
     _result: RemoveWorktreeResult,
@@ -1194,6 +1269,31 @@ export default function App() {
               {t("addRepository")}
             </button>
 
+            <button
+              type="button"
+              className={`task-center-entry ${
+                taskCenterOpen ? "task-center-entry-active" : ""
+              }`}
+              onClick={() => {
+                setSidebarOpen(false);
+                setTaskCenterOpen(true);
+              }}
+            >
+              <Inbox size={16} />
+              <span>{t("taskCenter")}</span>
+              {(taskCenter.data?.counts.running ?? 0) > 0 && (
+                <span className="task-center-running-count">
+                  <span />
+                  {taskCenter.data?.counts.running}
+                </span>
+              )}
+              {(taskCenter.data?.counts.attention ?? 0) > 0 && (
+                <span className="task-center-attention-count">
+                  {taskCenter.data?.counts.attention}
+                </span>
+              )}
+            </button>
+
             <div className="sidebar-section-label">
               <span>{t("workspaces")}</span>
               <button
@@ -1415,7 +1515,7 @@ export default function App() {
           <header
             className={`topbar mobile-topbar ${
               integratedMobileHeader ? "mobile-topbar-overlay" : ""
-            }`}
+            } ${sidebarOpen ? "mobile-topbar-hidden" : ""}`}
           >
             <button
               className="icon-button mobile-nav-button"
@@ -1511,6 +1611,11 @@ export default function App() {
                           onConversationArchived={(state) =>
                             applyWorktreeConversationState(session, state)
                           }
+                          onConversationRead={() => {
+                            void queryClient.invalidateQueries({
+                              queryKey: ["tasks"],
+                            });
+                          }}
                           isDesktop={isDesktop}
                           isFocused={focused}
                           workspaceLayout={workspaceLayout}
@@ -1632,6 +1737,431 @@ export default function App() {
           onRenamed={handleRepositoryRenamed}
         />
       )}
+
+      {taskCenterOpen && (
+        <TaskCenterDrawer
+          snapshot={taskCenter.data}
+          loading={taskCenter.isLoading}
+          error={taskCenter.error}
+          onClose={() => setTaskCenterOpen(false)}
+          onOpenTask={openTaskConversation}
+          onSendTaskMessage={sendTaskMessage}
+        />
+      )}
+    </div>
+  );
+}
+
+type TaskCenterFilter =
+  | "all"
+  | "approval"
+  | "running"
+  | "error"
+  | "completed"
+  | "idle";
+
+function taskStatusLabel(
+  status: TaskCenterStatus,
+  t: ReturnType<typeof useI18n>["t"],
+) {
+  if (status === "approval") return t("taskStatusApproval");
+  if (status === "error") return t("taskStatusError");
+  if (status === "running") return t("taskStatusRunning");
+  if (status === "idle") return t("taskStatusIdle");
+  return t("taskStatusCompleted");
+}
+
+function TaskStatusIcon({ status }: { status: TaskCenterStatus }) {
+  if (status === "approval") return <ListChecks size={14} />;
+  if (status === "error") return <AlertCircle size={14} />;
+  if (status === "running") {
+    return <LoaderCircle size={14} className="spin" />;
+  }
+  if (status === "idle") return <Circle size={9} />;
+  return <Check size={14} />;
+}
+
+function TaskCenterDrawer({
+  snapshot,
+  loading,
+  error,
+  onClose,
+  onOpenTask,
+  onSendTaskMessage,
+}: {
+  snapshot: TaskCenterSnapshot | undefined;
+  loading: boolean;
+  error: Error | null;
+  onClose: () => void;
+  onOpenTask: (task: TaskCenterItem) => Promise<void>;
+  onSendTaskMessage: (task: TaskCenterItem, text: string) => Promise<void>;
+}) {
+  const { t, formatDateTime } = useI18n();
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<TaskCenterFilter>("all");
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [quickTaskId, setQuickTaskId] = useState<string | null>(null);
+  const [quickInput, setQuickInput] = useState("");
+  const tasks = snapshot?.items ?? [];
+  const filters: Array<{
+    value: TaskCenterFilter;
+    label: string;
+    count: number;
+  }> = [
+    { value: "all", label: t("taskFilterAll"), count: tasks.length },
+    {
+      value: "approval",
+      label: t("taskFilterApproval"),
+      count: snapshot?.counts.approvals ?? 0,
+    },
+    {
+      value: "running",
+      label: t("taskFilterRunning"),
+      count: snapshot?.counts.running ?? 0,
+    },
+    {
+      value: "error",
+      label: t("taskFilterError"),
+      count: snapshot?.counts.errors ?? 0,
+    },
+    {
+      value: "completed",
+      label: t("taskFilterCompleted"),
+      count: tasks.filter((task) => task.status === "completed").length,
+    },
+    {
+      value: "idle",
+      label: t("taskFilterIdle"),
+      count: tasks.filter((task) => task.status === "idle").length,
+    },
+  ];
+  const filtered =
+    filter === "all" ? tasks : tasks.filter((task) => task.status === filter);
+
+  const runTaskAction = async (
+    task: TaskCenterItem,
+    action: () => Promise<unknown>,
+  ) => {
+    setBusyTaskId(task.conversationId ?? task.worktreePath);
+    setActionError(null);
+    try {
+      await action();
+      await queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      return true;
+    } catch (actionFailure) {
+      setActionError(
+        actionFailure instanceof Error
+          ? actionFailure.message
+          : t("taskActionError"),
+      );
+      return false;
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const renderTask = (task: TaskCenterItem) => {
+    const taskKey = task.conversationId ?? task.worktreePath;
+    const busy = busyTaskId === taskKey;
+    const quickOpen = quickTaskId === taskKey;
+    const quickUnavailable =
+      task.status === "approval" ||
+      (task.status === "running" && !task.activeTurnId);
+    return (
+      <article
+        className={`task-center-card task-center-card-${task.status}`}
+        key={task.conversationId}
+      >
+        <div className="task-center-card-top">
+          <span className={`task-center-status task-center-status-${task.status}`}>
+            <TaskStatusIcon status={task.status} />
+            {taskStatusLabel(task.status, t)}
+          </span>
+          {task.unread && (
+            <span className="task-center-unread">{t("taskUnread")}</span>
+          )}
+          {task.updatedAt && (
+            <time dateTime={task.updatedAt}>
+              {formatDateTime(task.updatedAt)}
+            </time>
+          )}
+        </div>
+        <h3>{task.title || t("taskNoInteraction")}</h3>
+        <div className="task-center-context">
+          <span>{task.repositoryName}</span>
+          <span aria-hidden="true">/</span>
+          <GitBranch size={12} />
+          <span>{task.worktreeName}</span>
+          {task.branchName && task.branchName !== task.worktreeName && (
+            <code>{task.branchName}</code>
+          )}
+        </div>
+        <div className="task-center-worktree-stats">
+          <span>
+            {task.worktreeStats.conversations} {t("taskConversationCount")}
+          </span>
+          {task.worktreeStats.approvals > 0 && (
+            <span>{task.worktreeStats.approvals} {t("taskFilterApproval")}</span>
+          )}
+          {task.worktreeStats.running > 0 && (
+            <span>{task.worktreeStats.running} {t("taskFilterRunning")}</span>
+          )}
+          {task.worktreeStats.errors > 0 && (
+            <span>{task.worktreeStats.errors} {t("taskFilterError")}</span>
+          )}
+          {task.worktreeStats.unread > 0 && (
+            <span>{task.worktreeStats.unread} {t("taskUnread")}</span>
+          )}
+        </div>
+        {task.approval && (
+          <div className="task-center-approval">
+            <strong>
+              {task.approval.kind === "command"
+                ? t("taskApprovalCommand")
+                : t("taskApprovalFileChange")}
+            </strong>
+            {task.approval.command && (
+              <code title={task.approval.command}>
+                {task.approval.command}
+              </code>
+            )}
+            {task.approval.cwd && <span>{task.approval.cwd}</span>}
+            {task.approval.reason && <p>{task.approval.reason}</p>}
+          </div>
+        )}
+        <div className="task-center-actions">
+          {task.conversationId && (
+            <button
+              type="button"
+              className="secondary-button compact"
+              disabled={busy}
+              onClick={() => void runTaskAction(task, () => onOpenTask(task))}
+            >
+              <ArrowRight size={13} />
+              {t("taskOpen")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary-button compact"
+            disabled={busy || quickUnavailable}
+            title={
+              task.status === "approval"
+                ? t("taskQuickApprovalBlocked")
+                : task.status === "running" && !task.activeTurnId
+                  ? t("taskQuickStale")
+                  : undefined
+            }
+            onClick={() => {
+              setQuickInput("");
+              setQuickTaskId((current) =>
+                current === taskKey ? null : taskKey,
+              );
+            }}
+          >
+            <MessageSquare size={13} />
+            {task.status === "running"
+              ? t("taskQuickSteer")
+              : t("taskQuickMessage")}
+          </button>
+          {task.status === "running" && task.activeTurnId && (
+            <button
+              type="button"
+              className="secondary-button compact task-center-danger"
+              disabled={busy}
+              onClick={() =>
+                void runTaskAction(task, () =>
+                  api.interrupt(task.conversationId!, task.activeTurnId!),
+                )
+              }
+            >
+              <Square size={11} fill="currentColor" />
+              {t("taskStop")}
+            </button>
+          )}
+          {task.approval && (
+            <>
+              <button
+                type="button"
+                className="secondary-button compact"
+                disabled={busy}
+                onClick={() =>
+                  void runTaskAction(task, () =>
+                    api.respondApproval(
+                      task.conversationId!,
+                      task.approval!.requestId,
+                      "decline",
+                    ),
+                  )
+                }
+              >
+                {t("decline")}
+              </button>
+              <button
+                type="button"
+                className="primary-button compact"
+                disabled={busy}
+                onClick={() =>
+                  void runTaskAction(task, () =>
+                    api.respondApproval(
+                      task.conversationId!,
+                      task.approval!.requestId,
+                      "accept",
+                    ),
+                  )
+                }
+              >
+                {t("allowOnce")}
+              </button>
+            </>
+          )}
+        </div>
+        {quickOpen && (
+          <form
+            className="task-center-quick-composer"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const success = await runTaskAction(task, () =>
+                onSendTaskMessage(task, quickInput),
+              );
+              if (success) {
+                setQuickTaskId(null);
+                setQuickInput("");
+              }
+            }}
+          >
+            <div className="task-center-quick-target">
+              <MessageSquare size={12} />
+              <span>
+                {t("taskQuickTarget")}:
+                {" "}
+                {task.conversationId
+                  ? task.title || t("taskNoInteraction")
+                  : t("newConversation")}
+              </span>
+            </div>
+            <div className="task-center-quick-row">
+              <input
+                type="text"
+                value={quickInput}
+                onChange={(event) => setQuickInput(event.target.value)}
+                placeholder={
+                  task.status === "running"
+                    ? t("taskQuickSteerPlaceholder")
+                    : t("taskQuickMessagePlaceholder")
+                }
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="primary-button compact"
+                disabled={!quickInput.trim() || busy}
+                title={t("taskQuickSend")}
+                aria-label={t("taskQuickSend")}
+              >
+                {busy ? (
+                  <LoaderCircle size={13} className="spin" />
+                ) : (
+                  <ArrowUp size={14} />
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <div className="task-center-layer">
+      <button
+        type="button"
+        className="task-center-backdrop"
+        aria-label={t("close")}
+        onClick={onClose}
+      />
+      <aside
+        className="task-center-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("taskCenter")}
+      >
+        <header className="task-center-header">
+          <div>
+            <span>{t("taskCenterEyebrow")}</span>
+            <h2>{t("taskCenter")}</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            title={t("close")}
+            aria-label={t("close")}
+          >
+            <X size={16} />
+          </button>
+        </header>
+        <div className="task-center-summary">
+          <span>
+            <strong>{snapshot?.counts.attention ?? 0}</strong>
+            {t("taskNeedsAttention")}
+          </span>
+          <span>
+            <strong>{snapshot?.counts.running ?? 0}</strong>
+            {t("taskStatusRunning")}
+          </span>
+        </div>
+        <div className="task-center-filters" role="tablist">
+          {filters.map((item) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === item.value}
+              className={
+                filter === item.value ? "task-center-filter-active" : ""
+              }
+              key={item.value}
+              onClick={() => setFilter(item.value)}
+            >
+              {item.label}
+              <span>{item.count}</span>
+            </button>
+          ))}
+        </div>
+        {actionError && (
+          <div className="inline-error task-center-error">
+            <AlertCircle size={15} />
+            {actionError}
+          </div>
+        )}
+        <div className="task-center-scroll">
+          {loading && !snapshot ? (
+            <div className="task-center-empty">
+              <LoaderCircle size={18} className="spin" />
+              {t("loading")}
+            </div>
+          ) : error && !snapshot ? (
+            <div className="task-center-empty task-center-empty-error">
+              <AlertCircle size={18} />
+              {error.message}
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="task-center-empty">
+              <Inbox size={22} />
+              {t("taskCenterEmpty")}
+            </div>
+          ) : (
+            <section className="task-center-section">
+              <div className="task-center-section-title">
+                <span>{t("taskWorkspaceSection")}</span>
+                <span>{filtered.length}</span>
+              </div>
+              {filtered.map(renderTask)}
+            </section>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }
@@ -2521,6 +3051,7 @@ function ChatPanel({
   onConversationCreated,
   onConversationSelected,
   onConversationArchived,
+  onConversationRead,
   isDesktop,
   isFocused,
   workspaceLayout,
@@ -2534,6 +3065,7 @@ function ChatPanel({
   onConversationCreated: (conversation: ConversationSummary) => void;
   onConversationSelected: (conversation: ConversationSummary) => void;
   onConversationArchived: (state: WorktreeConversationState) => void;
+  onConversationRead: () => void;
   isDesktop: boolean;
   isFocused: boolean;
   workspaceLayout: WorkspaceLayout;
@@ -2578,6 +3110,7 @@ function ChatPanel({
   const hasMoreHistoryRef = useRef(false);
   const loadingOlderHistoryRef = useRef(false);
   const activeConversationIdRef = useRef<string | null>(null);
+  const lastReadMarkerRef = useRef("");
   const scrollAnchorRef = useRef<{
     height: number;
     top: number;
@@ -3138,6 +3671,34 @@ function ChatPanel({
             : changedFileCount > 0
               ? t("pullUnavailableDirty")
               : null;
+
+  useEffect(() => {
+    const conversationId = conversation?.id ?? session.conversationId;
+    if (
+      !conversationId ||
+      mode !== "conversation" ||
+      running ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    const marker = `${conversationId}:${view.timeline.at(-1)?.id ?? "empty"}`;
+    if (lastReadMarkerRef.current === marker) return;
+    lastReadMarkerRef.current = marker;
+    void api
+      .markConversationRead(conversationId)
+      .then(onConversationRead)
+      .catch(() => {
+        lastReadMarkerRef.current = "";
+      });
+  }, [
+    conversation?.id,
+    mode,
+    onConversationRead,
+    running,
+    session.conversationId,
+    view.timeline,
+  ]);
 
   const sendText = async (
     text: string,

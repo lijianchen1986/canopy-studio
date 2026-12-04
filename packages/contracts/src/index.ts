@@ -253,6 +253,56 @@ export interface ConversationSummary {
   updatedAt: string;
 }
 
+export type TaskCenterStatus =
+  | "approval"
+  | "error"
+  | "running"
+  | "completed"
+  | "idle";
+
+export interface TaskCenterApproval {
+  requestId: string;
+  kind: "command" | "fileChange";
+  command?: string;
+  cwd?: string;
+  reason?: string;
+}
+
+export interface TaskCenterItem {
+  conversationId: string | null;
+  codexThreadId: string | null;
+  repositoryId: string;
+  repositoryName: string;
+  worktreePath: string;
+  worktreeName: string;
+  branchName: string;
+  title: string;
+  status: TaskCenterStatus;
+  updatedAt: string | null;
+  unread: boolean;
+  activeTurnId: string | null;
+  approval: TaskCenterApproval | null;
+  worktreeStats: {
+    conversations: number;
+    approvals: number;
+    errors: number;
+    running: number;
+    unread: number;
+  };
+}
+
+export interface TaskCenterSnapshot {
+  items: TaskCenterItem[];
+  counts: {
+    attention: number;
+    approvals: number;
+    errors: number;
+    running: number;
+    unread: number;
+  };
+  generatedAt: string;
+}
+
 export interface WorktreeConversationState {
   conversation: ConversationSummary | null;
   revision: string;

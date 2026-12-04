@@ -15,9 +15,20 @@ import path from "node:path";
 import { AssetRegistry } from "./assets";
 import { toTimelineItem } from "./timeline";
 
-interface PendingApproval {
+export interface PendingApprovalSnapshot {
+  requestId: string;
   conversationId: string;
   kind: "command" | "fileChange";
+  command?: string;
+  cwd?: string;
+  reason?: string;
+  requestedAt: string;
+}
+
+export interface ActiveTurnSnapshot {
+  conversationId: string;
+  turnId: string;
+  worktreePath: string | null;
 }
 
 function isUnsupportedMethodError(error: unknown): boolean {
@@ -56,11 +67,12 @@ export class CodexManager {
   private readonly codexYolo: boolean;
   private readonly conversationIdByThread = new Map<string, string>();
   private readonly loadedThreads = new Set<string>();
-  private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly pendingApprovals = new Map<string, PendingApprovalSnapshot>();
   private readonly activeTurnIds = new Set<string>();
   private readonly activeTurnThreads = new Map<string, string>();
   private readonly threadCwd = new Map<string, string>();
   private readonly draftConversations = new Map<string, ConversationSummary>();
+  private readonly latestUserMessageCache = new Map<string, string>();
   readonly assets: AssetRegistry;
   private itemListingSupported: boolean | null = null;
 
@@ -93,7 +105,7 @@ export class CodexManager {
     await this.client.ensureStarted();
     const response = await this.client.startThread({
       cwd,
-      approvalPolicy: "never",
+      approvalPolicy: "on-request",
       sandbox: this.codexYolo ? "danger-full-access" : "workspace-write",
       serviceName: "canopy-studio",
     });
@@ -122,6 +134,49 @@ export class CodexManager {
       this.threadCwd.set(thread.id, thread.cwd);
       return this.toConversationSummary(thread, repositoryId);
     });
+  }
+
+  async getLatestUserMessage(threadId: string): Promise<string | null> {
+    const cached = this.latestUserMessageCache.get(threadId);
+    if (cached) return cached;
+    await this.client.ensureStarted();
+    try {
+      const page = await this.client.listThreadTurns({
+        threadId,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "summary",
+      });
+      const turn = page.data[0];
+      const userItem = turn
+        ? [...turn.items]
+            .reverse()
+            .find((item) => item.type === "userMessage")
+        : undefined;
+      if (!turn || !userItem) return null;
+      const timelineItem = toTimelineItem(
+        userItem,
+        turn.id,
+        {},
+        this.assetContextFor(threadId),
+        { summary: true },
+      );
+      const text =
+        timelineItem.type === "userMessage"
+          ? timelineItem.text.trim()
+          : "";
+      if (!text) return null;
+      this.latestUserMessageCache.set(threadId, text);
+      return text;
+    } catch (error) {
+      if (
+        isUnmaterializedThreadError(error) ||
+        isUnsupportedMethodError(error)
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async getConversationDetail(
@@ -449,7 +504,7 @@ export class CodexManager {
       await this.client.resumeThread({
         threadId: conversation.codexThreadId,
         cwd: conversation.worktreePath,
-        approvalPolicy: "never",
+        approvalPolicy: "on-request",
         sandbox: this.codexYolo ? "danger-full-access" : "workspace-write",
         excludeTurns: true,
       });
@@ -523,6 +578,18 @@ export class CodexManager {
       if (activeThreadId === threadId) count += 1;
     }
     return count;
+  }
+
+  activeTurnSnapshots(): ActiveTurnSnapshot[] {
+    return [...this.activeTurnThreads].map(([turnId, threadId]) => ({
+      conversationId: this.conversationIdByThread.get(threadId) ?? threadId,
+      turnId,
+      worktreePath: this.threadCwd.get(threadId) ?? null,
+    }));
+  }
+
+  pendingApprovalSnapshots(): PendingApprovalSnapshot[] {
+    return [...this.pendingApprovals.values()];
   }
 
   forgetWorktree(worktreePath: string): void {
@@ -854,6 +921,7 @@ export class CodexManager {
       this.activeTurnIds.add(turn.id);
       this.activeTurnThreads.set(turn.id, threadId);
       this.draftConversations.delete(threadId);
+      this.latestUserMessageCache.delete(conversationId);
       this.emit(conversationId, {
         type: "turn.started",
         conversationId,
@@ -865,6 +933,7 @@ export class CodexManager {
     if (notification.method === "turn/completed" && turn?.id) {
       this.activeTurnIds.delete(turn.id);
       this.activeTurnThreads.delete(turn.id);
+      this.latestUserMessageCache.delete(conversationId);
       this.emit(conversationId, {
         type: "turn.completed",
         conversationId,
@@ -936,7 +1005,17 @@ export class CodexManager {
         request.method === "item/commandExecution/requestApproval"
           ? "command"
           : "fileChange";
-      this.pendingApprovals.set(requestId, { conversationId, kind });
+      this.pendingApprovals.set(requestId, {
+        requestId,
+        conversationId,
+        kind,
+        command:
+          typeof params?.command === "string" ? params.command : undefined,
+        cwd: typeof params?.cwd === "string" ? params.cwd : undefined,
+        reason:
+          typeof params?.reason === "string" ? params.reason : undefined,
+        requestedAt: new Date().toISOString(),
+      });
       this.emit(conversationId, {
         type: "approval.requested",
         conversationId,
