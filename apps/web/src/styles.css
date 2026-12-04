@@ -3787,6 +3787,74 @@ button {
   line-height: 1.45;
 }
 
+.branch-switch-list {
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.branch-switch-option {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-strong);
+  cursor: pointer;
+  text-align: left;
+}
+
+.branch-switch-option:last-child {
+  border-bottom: 0;
+}
+
+.branch-switch-option:hover:not(:disabled) {
+  background: var(--accent-dim);
+}
+
+.branch-switch-option-selected {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.branch-switch-option:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.branch-switch-option > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.branch-switch-option strong {
+  overflow: hidden;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-switch-option small {
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .feature-base-row {
   display: flex;
   min-width: 0;

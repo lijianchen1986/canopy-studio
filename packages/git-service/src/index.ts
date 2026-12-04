@@ -267,6 +267,52 @@ export async function removeWorktree(input: {
   };
 }
 
+export async function switchWorktreeBranch(input: {
+  repositoryPath: string;
+  worktreePath: string;
+  branch: string;
+}): Promise<WorktreeSummary> {
+  const worktreePath = path.resolve(input.worktreePath);
+  const worktrees = await listWorktrees(input.repositoryPath);
+  const worktree = worktrees.find(
+    (candidate) => path.resolve(candidate.path) === worktreePath,
+  );
+  if (!worktree) {
+    throw new Error("Worktree not found.");
+  }
+  if (!worktree.primary) {
+    throw new Error("只有主工作区可以切换分支。");
+  }
+  if (worktree.dirty) {
+    throw new Error("主工作区有未提交的修改，请先提交、暂存或清理。");
+  }
+  if (!worktree.detached && worktree.branchName === input.branch) {
+    return worktree;
+  }
+  const occupied = worktrees.find(
+    (candidate) =>
+      path.resolve(candidate.path) !== worktreePath &&
+      candidate.branchName === input.branch,
+  );
+  if (occupied) {
+    throw new Error(`该分支已在工作区 ${occupied.path} 中检出。`);
+  }
+  await git(input.repositoryPath, [
+    "show-ref",
+    "--verify",
+    "--quiet",
+    `refs/heads/${input.branch}`,
+  ]);
+  await git(worktreePath, ["switch", input.branch]);
+  const updated = (await listWorktrees(input.repositoryPath)).find(
+    (candidate) => path.resolve(candidate.path) === worktreePath,
+  );
+  if (!updated) {
+    throw new Error("Unable to reload the switched worktree.");
+  }
+  return updated;
+}
+
 export async function listLocalBranches(
   repositoryPath: string,
 ): Promise<{ currentBranch: string | null; branches: string[] }> {

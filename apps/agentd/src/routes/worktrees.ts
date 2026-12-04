@@ -3,8 +3,12 @@ import type { FastifyInstance } from "fastify";
 import {
   mergeWorktreeInputSchema,
   removeWorktreeInputSchema,
+  switchWorktreeBranchInputSchema,
   type GitDiffScope,
   type RepositoryWorktreesChangedEvent,
+  type SwitchWorktreeBranchResult,
+  type WorktreeConversationEvent,
+  type WorktreeConversationState,
 } from "@canopy-studio/contracts";
 import {
   getGitChanges,
@@ -12,6 +16,7 @@ import {
   listWorktrees,
   mergeWorktree,
   removeWorktree,
+  switchWorktreeBranch,
 } from "@canopy-studio/git-service";
 import type { CanopyStudioStore } from "@canopy-studio/storage";
 import type { CodexManager } from "../services/codex-manager";
@@ -40,7 +45,9 @@ export function registerWorktreeRoutes(
   deps: {
     store: CanopyStudioStore;
     codex: CodexManager;
-    broadcastEvent: (event: RepositoryWorktreesChangedEvent) => void;
+    broadcastEvent: (
+      event: RepositoryWorktreesChangedEvent | WorktreeConversationEvent,
+    ) => void;
   },
 ): void {
   const { store, codex, broadcastEvent } = deps;
@@ -179,6 +186,83 @@ export function registerWorktreeRoutes(
             error instanceof Error
               ? error.message
               : "Unable to remove worktree.",
+        });
+      }
+    },
+  );
+
+  app.post(
+    "/api/repositories/:id/worktrees/switch-branch",
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const input = switchWorktreeBranchInputSchema.parse({
+        ...(request.body as object),
+        repositoryId: id,
+      });
+      const resolved = await resolveWorktree(
+        store,
+        input.repositoryId,
+        input.worktreePath,
+      );
+      if (!resolved.repository || !resolved.worktree) {
+        return reply.code(404).send({ message: "Worktree not found." });
+      }
+      const repository = resolved.repository;
+      const worktree = resolved.worktree;
+
+      try {
+        const result = await withRepositoryOperation(
+          repository.rootPath,
+          async () => {
+            if (codex.activeTurnCountForWorktree(worktree.path) > 0) {
+              throw new Error(
+                "该工作区仍有运行中的任务，请停止或等待任务结束后再切换分支。",
+              );
+            }
+            const switched = await switchWorktreeBranch({
+              repositoryPath: repository.rootPath,
+              worktreePath: worktree.path,
+              branch: input.branch,
+            });
+            const preference = store.getWorktreePreference(worktree.path);
+            const saved = store.saveWorktreePreference({
+              worktreePath: worktree.path,
+              displayName: preference?.displayName ?? null,
+              lastThreadId: null,
+              launchProfile: preference?.launchProfile ?? null,
+              model: preference?.model ?? null,
+              sandbox: preference?.sandbox ?? null,
+              approvalPolicy: preference?.approvalPolicy ?? null,
+            });
+            const conversationState: WorktreeConversationState = {
+              conversation: null,
+              revision: saved.updatedAt,
+            };
+            broadcastEvent({
+              type: "worktree.conversation",
+              repositoryId: repository.id,
+              worktreePath: worktree.path,
+              ...conversationState,
+            });
+            broadcastEvent({
+              type: "repository.worktrees.changed",
+              repositoryId: repository.id,
+              worktreePath: worktree.path,
+              action: "switched",
+            });
+            return {
+              worktree: switched,
+              conversationState,
+            } satisfies SwitchWorktreeBranchResult;
+          },
+        );
+        return result;
+      } catch (error) {
+        return reply.code(409).send({
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unable to switch worktree branch.",
         });
       }
     },

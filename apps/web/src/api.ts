@@ -13,6 +13,7 @@ import type {
   SettingsSnapshot,
   SettingsUpdateResult,
   SpeechSession,
+  SwitchWorktreeBranchResult,
   TimelineItem,
   TurnProcessPage,
   UpdateSettingsInput,
@@ -79,6 +80,18 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(input),
+      },
+    ),
+  switchWorktreeBranch: (
+    repositoryId: string,
+    worktreePath: string,
+    branch: string,
+  ) =>
+    request<SwitchWorktreeBranchResult>(
+      `/api/repositories/${encodeURIComponent(repositoryId)}/worktrees/switch-branch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repositoryId, worktreePath, branch }),
       },
     ),
   branches: (repositoryId: string) =>

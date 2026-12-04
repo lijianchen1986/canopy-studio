@@ -12,6 +12,7 @@ import {
   mergeWorktree,
   parseWorktreeList,
   removeWorktree,
+  switchWorktreeBranch,
 } from "../src/index";
 
 const temporaryDirectories: string[] = [];
@@ -270,5 +271,66 @@ describe("git worktree service", () => {
       }),
     ).resolves.toMatchObject({ branchDeleted: true });
     await expect(fs.access(featurePath)).rejects.toThrow();
+  });
+
+  it("switches the primary worktree to another clean local branch", async () => {
+    const root = await createRepository();
+    await execa("git", ["-C", root, "branch", "feature/switch"]);
+
+    const switched = await switchWorktreeBranch({
+      repositoryPath: root,
+      worktreePath: root,
+      branch: "feature/switch",
+    });
+
+    expect(switched.branchName).toBe("feature/switch");
+    const branches = await listLocalBranches(root);
+    expect(branches.currentBranch).toBe("feature/switch");
+  });
+
+  it("blocks branch switching when the primary worktree is dirty or the branch is occupied", async () => {
+    const root = await createRepository();
+    await execa("git", ["-C", root, "branch", "feature/switch-clean"]);
+    await execa("git", ["-C", root, "branch", "feature/occupied"]);
+    await createWorktree({
+      repositoryPath: root,
+      path: `${root}-occupied`,
+      branch: "feature/worktree-occupied",
+      baseRef: "feature/occupied",
+    });
+    await fs.writeFile(path.join(root, "dirty.txt"), "dirty\n", "utf8");
+
+    await expect(
+      switchWorktreeBranch({
+        repositoryPath: root,
+        worktreePath: root,
+        branch: "feature/switch-clean",
+      }),
+    ).rejects.toThrow("未提交");
+
+    await fs.rm(path.join(root, "dirty.txt"));
+    await execa("git", [
+      "-C",
+      root,
+      "worktree",
+      "remove",
+      `${root}-occupied`,
+    ]);
+    await execa("git", [
+      "-C",
+      root,
+      "worktree",
+      "add",
+      `${root}-occupied-again`,
+      "feature/occupied",
+    ]);
+
+    await expect(
+      switchWorktreeBranch({
+        repositoryPath: root,
+        worktreePath: root,
+        branch: "feature/occupied",
+      }),
+    ).rejects.toThrow("已在工作区");
   });
 });

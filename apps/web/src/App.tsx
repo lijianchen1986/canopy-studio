@@ -15,6 +15,7 @@ import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
   Archive,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   Brain,
@@ -125,6 +126,11 @@ interface WorkspaceSession extends WorkspaceContext {
 }
 
 interface DeleteWorktreeTarget {
+  repository: RepositorySummary;
+  worktree: WorktreeSummary;
+}
+
+interface SwitchWorktreeBranchTarget {
   repository: RepositorySummary;
   worktree: WorktreeSummary;
 }
@@ -260,7 +266,7 @@ function isRepositoryWorktreesChangedEvent(
     event.type === "repository.worktrees.changed" &&
     typeof event.repositoryId === "string" &&
     typeof event.worktreePath === "string" &&
-    event.action === "removed"
+    (event.action === "removed" || event.action === "switched")
   );
 }
 
@@ -418,6 +424,8 @@ export default function App() {
     useState<RepositorySummary | null>(null);
   const [deleteWorktreeTarget, setDeleteWorktreeTarget] =
     useState<DeleteWorktreeTarget | null>(null);
+  const [switchBranchTarget, setSwitchBranchTarget] =
+    useState<SwitchWorktreeBranchTarget | null>(null);
 
   const repositories = useQuery({
     queryKey: ["repositories"],
@@ -918,6 +926,46 @@ export default function App() {
     }
   };
 
+  const handleWorktreeBranchSwitched = (
+    target: SwitchWorktreeBranchTarget,
+    result: {
+      worktree: WorktreeSummary;
+      conversationState: WorktreeConversationState;
+    },
+  ) => {
+    setSwitchBranchTarget(null);
+    const { conversationState } = result;
+    worktreeRevisionRef.current.set(
+      target.worktree.path,
+      conversationState.revision,
+    );
+    setPanes((current) => {
+      const next = { ...current };
+      for (const paneKey of PANE_KEYS) {
+        const session = next[paneKey];
+        if (
+          !session ||
+          session.repositoryId !== target.repository.id ||
+          session.worktree.path !== target.worktree.path
+        ) {
+          continue;
+        }
+        const conversation = conversationState.conversation;
+        next[paneKey] = {
+          ...session,
+          worktree: result.worktree,
+          conversationId: conversation?.id,
+          mode: "conversation",
+          viewKey: conversation
+            ? `conversation:${conversation.id}:${conversationState.revision}`
+            : `draft:${target.worktree.path}:${conversationState.revision}`,
+        };
+      }
+      return next;
+    });
+    void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+  };
+
   useEffect(() => {
     if (route.type === "settings") return;
     if (route.type === "home") {
@@ -986,21 +1034,54 @@ export default function App() {
         try {
           const event = JSON.parse(message.data as string) as unknown;
           if (isRepositoryWorktreesChangedEvent(event)) {
-            setPanes((current) => {
-              let changed = false;
-              const next = { ...current };
-              for (const paneKey of PANE_KEYS) {
-                if (
-                  next[paneKey]?.repositoryId === event.repositoryId &&
-                  next[paneKey]?.worktree.path === event.worktreePath
-                ) {
-                  next[paneKey] = null;
-                  changed = true;
+            if (event.action === "removed") {
+              setPanes((current) => {
+                let changed = false;
+                const next = { ...current };
+                for (const paneKey of PANE_KEYS) {
+                  if (
+                    next[paneKey]?.repositoryId === event.repositoryId &&
+                    next[paneKey]?.worktree.path === event.worktreePath
+                  ) {
+                    next[paneKey] = null;
+                    changed = true;
+                  }
                 }
-              }
-              return changed ? next : current;
-            });
-            void queryClient.invalidateQueries({ queryKey: ["repositories"] });
+                return changed ? next : current;
+              });
+            }
+            void queryClient
+              .invalidateQueries({ queryKey: ["repositories"] })
+              .then(() => {
+                if (event.action !== "switched") return;
+                const repositories =
+                  queryClient.getQueryData<RepositorySummary[]>([
+                    "repositories",
+                  ]) ?? [];
+                const worktree = repositories
+                  .find((repository) => repository.id === event.repositoryId)
+                  ?.worktrees.find(
+                    (candidate) => candidate.path === event.worktreePath,
+                  );
+                if (!worktree) return;
+                setPanes((current) => {
+                  let changed = false;
+                  const next = { ...current };
+                  for (const paneKey of PANE_KEYS) {
+                    if (
+                      next[paneKey]?.repositoryId === event.repositoryId &&
+                      next[paneKey]?.worktree.path === event.worktreePath
+                    ) {
+                      next[paneKey] = {
+                        ...next[paneKey]!,
+                        worktree,
+                      };
+                      changed = true;
+                    }
+                  }
+                  return changed ? next : current;
+                });
+              });
             return;
           }
           if (!isWorktreeConversationEvent(event)) return;
@@ -1176,7 +1257,24 @@ export default function App() {
                             )}
                           </span>
                         </button>
-                        {!worktree.primary && (
+                        {worktree.primary ? (
+                          <button
+                            type="button"
+                            className="worktree-row-action"
+                            onClick={() => {
+                              setSwitchBranchTarget({
+                                repository,
+                                worktree,
+                              });
+                            }}
+                            title={t("switchWorktreeBranch")}
+                            aria-label={t("switchWorktreeBranchIn", {
+                              worktree: worktreeLabel(worktree),
+                            })}
+                          >
+                            <ArrowLeftRight size={13} />
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             className="worktree-row-action"
@@ -1477,6 +1575,17 @@ export default function App() {
           onClose={() => setDeleteWorktreeTarget(null)}
           onDeleted={(result) =>
             void handleWorktreeDeleted(deleteWorktreeTarget, result)
+          }
+        />
+      )}
+
+      {switchBranchTarget && (
+        <SwitchWorktreeBranchDialog
+          repository={switchBranchTarget.repository}
+          worktree={switchBranchTarget.worktree}
+          onClose={() => setSwitchBranchTarget(null)}
+          onSwitched={(result) =>
+            handleWorktreeBranchSwitched(switchBranchTarget, result)
           }
         />
       )}
@@ -5349,6 +5458,192 @@ function DiffView({ diff }: { diff: string }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SwitchWorktreeBranchDialog({
+  repository,
+  worktree,
+  onClose,
+  onSwitched,
+}: {
+  repository: RepositorySummary;
+  worktree: WorktreeSummary;
+  onClose: () => void;
+  onSwitched: (result: {
+    worktree: WorktreeSummary;
+    conversationState: WorktreeConversationState;
+  }) => void;
+}) {
+  const { t } = useI18n();
+  const [search, setSearch] = useState("");
+  const [selectedBranch, setSelectedBranch] = useState("");
+  const branches = useQuery({
+    queryKey: ["repository-branches", repository.id],
+    queryFn: () => api.branches(repository.id),
+  });
+  const occupiedPaths = useMemo(
+    () =>
+      new Map(
+        repository.worktrees.flatMap((candidate) =>
+          candidate.path === worktree.path
+            ? []
+            : [[candidate.branchName, candidate.path] as const],
+        ),
+      ),
+    [repository.worktrees, worktree.path],
+  );
+  const currentBranch = branchLabel(worktree);
+  const candidates = useMemo(
+    () => branches.data?.branches ?? [],
+    [branches.data?.branches],
+  );
+  const visibleCandidates = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return query
+      ? candidates.filter((branch) => branch.toLowerCase().includes(query))
+      : candidates;
+  }, [candidates, search]);
+
+  useEffect(() => {
+    if (
+      selectedBranch &&
+      candidates.includes(selectedBranch) &&
+      !occupiedPaths.has(selectedBranch)
+    ) {
+      return;
+    }
+    setSelectedBranch(
+      candidates.find(
+        (branch) =>
+          branch !== currentBranch && !occupiedPaths.has(branch),
+      ) ?? "",
+    );
+  }, [candidates, currentBranch, occupiedPaths, selectedBranch]);
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.switchWorktreeBranch(
+        repository.id,
+        worktree.path,
+        selectedBranch,
+      ),
+    onSuccess: onSwitched,
+  });
+
+  return (
+    <Modal title={t("switchBranchTitle")} onClose={onClose}>
+      <p className="modal-copy">{t("switchBranchDescription")}</p>
+      <div className="merge-row">
+        <span>{t("project")}</span>
+        <span>{repository.name}</span>
+      </div>
+      <div className="merge-row">
+        <span>{t("switchBranchCurrent")}</span>
+        <code>{branchLabel(worktree)}</code>
+      </div>
+      <label className="field-label" htmlFor="switch-branch-search">
+        {t("switchBranchSearch")}
+      </label>
+      <input
+        id="switch-branch-search"
+        className="text-field"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        placeholder={t("switchBranchSearch")}
+      />
+      <div className="branch-switch-list" role="listbox">
+        {branches.isLoading ? (
+          <div className="workspace-conversation-menu-status">
+            <LoaderCircle size={13} className="spin" />
+            {t("loadingBranches")}
+          </div>
+        ) : visibleCandidates.length ? (
+          visibleCandidates.map((branch) => {
+            const occupiedPath = occupiedPaths.get(branch);
+            const selected = selectedBranch === branch;
+            const current = branch === currentBranch;
+            return (
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className={`branch-switch-option ${
+                  selected ? "branch-switch-option-selected" : ""
+                }`}
+                key={branch}
+                disabled={current || Boolean(occupiedPath)}
+                onClick={() => setSelectedBranch(branch)}
+              >
+                <span>
+                  <GitBranch size={13} />
+                  <strong>{branch}</strong>
+                </span>
+                {occupiedPath ? (
+                  <small>
+                    {t("switchBranchCheckedOutAt", {
+                      path: occupiedPath,
+                    })}
+                  </small>
+                ) : current ? (
+                  <small>{t("switchBranchCurrent")}</small>
+                ) : selected ? (
+                  <Check size={13} />
+                ) : null}
+              </button>
+            );
+          })
+        ) : (
+          <div className="workspace-conversation-menu-status">
+            {t("noBranchesFound")}
+          </div>
+        )}
+      </div>
+
+      {worktree.dirty && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {t("switchBranchDirty")}
+        </div>
+      )}
+      {branches.error && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {branches.error.message}
+        </div>
+      )}
+      {mutation.error && (
+        <div className="inline-error">
+          <AlertCircle size={15} />
+          {mutation.error.message || t("switchBranchError")}
+        </div>
+      )}
+
+      <div className="modal-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={
+            worktree.dirty ||
+            !selectedBranch ||
+            occupiedPaths.has(selectedBranch) ||
+            branches.isLoading ||
+            mutation.isPending
+          }
+          onClick={() => mutation.mutate()}
+        >
+          {mutation.isPending && (
+            <LoaderCircle size={13} className="spin" />
+          )}
+          {mutation.isPending
+            ? t("switchBranchSwitching")
+            : t("switchBranchAction")}
+        </button>
+      </div>
+    </Modal>
   );
 }
 
