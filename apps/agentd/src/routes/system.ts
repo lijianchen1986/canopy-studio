@@ -131,14 +131,12 @@ async function listDirectories(requestedPath?: string) {
     )
   ).filter((entry): entry is DirectoryEntry => entry !== null);
 
-  candidates.sort((left, right) => {
-    if (left.isGitRepository !== right.isGitRepository) {
-      return left.isGitRepository ? -1 : 1;
-    }
-    return left.name.localeCompare(right.name, undefined, {
+  candidates.sort((left, right) =>
+    left.name.localeCompare(right.name, undefined, {
       sensitivity: "base",
-    });
-  });
+      numeric: true,
+    }),
+  );
 
   const parent =
     path.dirname(resolvedPath) === resolvedPath
