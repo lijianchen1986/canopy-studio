@@ -5163,10 +5163,6 @@ button {
   border-left-color: rgba(23, 50, 35, 0.1);
 }
 
-:root[data-theme="light"] .repository-toggle:hover {
-  background: rgba(31, 78, 49, 0.055);
-}
-
 :root[data-theme="light"] .topbar {
   background: rgba(248, 250, 248, 0.9);
 }
